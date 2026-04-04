@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FreeSize</string>
+    <string name="xposed_description">Adjust logical display and input bounds for bottom-half rendering</string>
+</resources>
