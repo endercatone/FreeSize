@@ -1,6 +1,9 @@
 package io.github.endercat.freesize;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.database.ContentObserver;
 import android.graphics.Point;
@@ -25,6 +28,7 @@ public final class FreeSizeSystemServer {
     private static volatile Object sWindowManagerService;
     private static volatile boolean sInstalled;
     private static volatile boolean sObserverRegistered;
+    private static volatile boolean sStartupReceiverRegistered;
     private static final AtomicInteger sUpdateDisplayCallCount = new AtomicInteger();
     private static final AtomicInteger sComputeConfigCallCount = new AtomicInteger();
     private static final AtomicInteger sProjectionCallCount = new AtomicInteger();
@@ -71,7 +75,7 @@ public final class FreeSizeSystemServer {
                     FreeSizeLog.i("WindowManagerService constructed context="
                             + context.getPackageName()
                             + " service=" + param.thisObject.getClass().getName());
-                    reloadConfig(context);
+                    registerStartupReceiver(context);
                     registerConfigObserver(context);
                 } catch (Throwable throwable) {
                     FreeSizeLog.e("WindowManagerService constructor hook failed", throwable);
@@ -439,6 +443,34 @@ public final class FreeSizeSystemServer {
                 });
         FreeSizeLog.i("registerConfigObserver package=" + context.getPackageName()
                 + " uri=" + ConfigContract.CONTENT_URI);
+    }
+
+    private static void registerStartupReceiver(Context context) {
+        if (sStartupReceiverRegistered) {
+            FreeSizeLog.w("registerStartupReceiver skipped package=" + context.getPackageName());
+            return;
+        }
+        sStartupReceiverRegistered = true;
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_BOOT_COMPLETED);
+        filter.addAction(Intent.ACTION_USER_UNLOCKED);
+        Handler handler = new Handler(Looper.getMainLooper());
+        context.registerReceiver(
+                new BroadcastReceiver() {
+                    @Override
+                    public void onReceive(Context receiverContext, Intent intent) {
+                        String action = intent != null ? intent.getAction() : null;
+                        FreeSizeLog.i("startup receiver action=" + action
+                                + " package=" + receiverContext.getPackageName());
+                        reloadConfig(receiverContext);
+                        reconfigureDefaultDisplay();
+                    }
+                },
+                filter,
+                null,
+                handler);
+        FreeSizeLog.i("registerStartupReceiver package=" + context.getPackageName()
+                + " actions=" + Intent.ACTION_BOOT_COMPLETED + "," + Intent.ACTION_USER_UNLOCKED);
     }
 
     private static void reloadConfig(Context context) {
