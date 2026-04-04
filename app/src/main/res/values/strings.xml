@@ -2,4 +2,14 @@
 <resources>
     <string name="app_name">FreeSize</string>
     <string name="xposed_description">Adjust logical display and input bounds for bottom-half rendering</string>
+    <string name="config_title">FreeSize 区域调整</string>
+    <string name="config_summary">上方区域保持黑屏，底部区域作为新的逻辑屏幕。</string>
+    <string name="config_enable">启用 FreeSize</string>
+    <string name="config_ratio_label">顶部黑区</string>
+    <string name="config_apply">应用</string>
+    <string name="config_saved">已应用</string>
+    <string name="config_disabled">已关闭</string>
+    <string name="preview_label">预览</string>
+    <string name="preview_hidden">黑区</string>
+    <string name="preview_visible">逻辑屏幕</string>
 </resources>
