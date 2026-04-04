@@ -2,40 +2,66 @@ package io.github.endercat.freesize;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.Button;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.Locale;
+
 public final class MainActivity extends Activity {
     private static final int MAX_RATIO_PROGRESS = 450;
 
+    private View mGuideHost;
     private Switch mEnableSwitch;
     private SeekBar mRatioSeekBar;
     private TextView mRatioValueView;
+    private TextView mPreviewLabelView;
+    private TextView mBoundaryBadgeView;
     private View mPreviewTopView;
     private View mPreviewBottomView;
+    private View mBoundaryLineView;
+    private View mControlSheetView;
     private Button mApplyButton;
+    private int mSheetBaseLeftMargin;
+    private int mSheetBaseTopMargin;
+    private int mSheetBaseRightMargin;
+    private int mSheetBaseBottomMargin;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        configureEdgeToEdge();
         setContentView(R.layout.activity_main);
 
+        mGuideHost = findViewById(R.id.guide_host);
         mEnableSwitch = findViewById(R.id.enable_switch);
         mRatioSeekBar = findViewById(R.id.ratio_seekbar);
         mRatioValueView = findViewById(R.id.ratio_value);
+        mPreviewLabelView = findViewById(R.id.preview_label);
+        mBoundaryBadgeView = findViewById(R.id.boundary_badge);
         mPreviewTopView = findViewById(R.id.preview_top);
         mPreviewBottomView = findViewById(R.id.preview_bottom);
+        mBoundaryLineView = findViewById(R.id.boundary_line);
+        mControlSheetView = findViewById(R.id.control_sheet);
         mApplyButton = findViewById(R.id.apply_button);
 
+        rememberControlSheetMargins();
+        applyWindowInsets();
         mRatioSeekBar.setMax(MAX_RATIO_PROGRESS);
         ModuleConfig config = ModuleConfigResolver.query(this);
         FreeSizeLog.i("activity onCreate config=" + config);
         bindConfig(config);
+        mGuideHost.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop,
+                oldRight, oldBottom) -> updatePreview());
 
         mEnableSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> updatePreview());
         mRatioSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -79,29 +105,111 @@ public final class MainActivity extends Activity {
         ModuleConfig config = readUiConfig();
         float hiddenPercent = config.enabled ? config.topRatio * 100f : 0f;
         float visiblePercent = 100f - hiddenPercent;
-        mRatioValueView.setText(String.format(
-                "%1$.1f%% / %2$.1f%%", hiddenPercent, visiblePercent));
+        int guideHeight = mGuideHost.getHeight();
+        int hiddenHeightPx = config.enabled ? Math.round(guideHeight * config.topRatio) : 0;
+        int lineHeight = dpToPx(4);
+        int lineTop = clamp(hiddenHeightPx - (lineHeight / 2), 0, Math.max(0, guideHeight - lineHeight));
+        int badgeHeight = Math.max(mBoundaryBadgeView.getHeight(), dpToPx(30));
+        int badgeTop = clamp(
+                lineTop - badgeHeight - dpToPx(10),
+                dpToPx(20),
+                Math.max(dpToPx(20), guideHeight - badgeHeight - dpToPx(20)));
 
-        float hiddenWeight = config.enabled ? Math.max(0.001f, config.topRatio) : 0.001f;
-        float visibleWeight = Math.max(0.001f, 1f - (config.enabled ? config.topRatio : 0f));
+        mRatioValueView.setText(config.enabled
+                ? String.format(Locale.getDefault(),
+                        getString(R.string.preview_ratio_enabled), hiddenPercent)
+                : getString(R.string.preview_ratio_disabled));
+        mPreviewLabelView.setText(config.enabled
+                ? String.format(Locale.getDefault(), "%s  %.1f%% / %.1f%%",
+                        getString(R.string.preview_hint), hiddenPercent, visiblePercent)
+                : getString(R.string.preview_hint));
 
         ViewGroup.LayoutParams topLayoutParams = mPreviewTopView.getLayoutParams();
-        if (topLayoutParams instanceof android.widget.LinearLayout.LayoutParams topParams) {
-            topParams.weight = hiddenWeight;
-            topParams.height = 0;
-            mPreviewTopView.setLayoutParams(topParams);
-        }
+        topLayoutParams.height = hiddenHeightPx;
+        mPreviewTopView.setLayoutParams(topLayoutParams);
 
-        ViewGroup.LayoutParams bottomLayoutParams = mPreviewBottomView.getLayoutParams();
-        if (bottomLayoutParams instanceof android.widget.LinearLayout.LayoutParams bottomParams) {
-            bottomParams.weight = visibleWeight;
-            bottomParams.height = 0;
-            mPreviewBottomView.setLayoutParams(bottomParams);
-        }
+        FrameLayout.LayoutParams lineLayoutParams =
+                (FrameLayout.LayoutParams) mBoundaryLineView.getLayoutParams();
+        lineLayoutParams.width = FrameLayout.LayoutParams.MATCH_PARENT;
+        lineLayoutParams.height = lineHeight;
+        lineLayoutParams.topMargin = lineTop;
+        lineLayoutParams.gravity = Gravity.TOP;
+        mBoundaryLineView.setLayoutParams(lineLayoutParams);
 
-        mPreviewTopView.setAlpha(config.enabled ? 1f : 0.2f);
+        FrameLayout.LayoutParams badgeLayoutParams =
+                (FrameLayout.LayoutParams) mBoundaryBadgeView.getLayoutParams();
+        badgeLayoutParams.topMargin = badgeTop;
+        badgeLayoutParams.gravity = Gravity.TOP | Gravity.START;
+        mBoundaryBadgeView.setLayoutParams(badgeLayoutParams);
+        mBoundaryBadgeView.setText(String.format(
+                Locale.getDefault(), getString(R.string.preview_boundary_badge), hiddenPercent));
+
+        int guideVisibility = config.enabled ? View.VISIBLE : View.INVISIBLE;
+        mBoundaryLineView.setVisibility(guideVisibility);
+        mBoundaryBadgeView.setVisibility(guideVisibility);
+        mPreviewTopView.setAlpha(config.enabled ? 0.92f : 0.18f);
+        mPreviewBottomView.setAlpha(config.enabled ? 1f : 0.88f);
+
         FreeSizeLog.d("activity updatePreview " + config
                 + " hiddenPercent=" + hiddenPercent
-                + " visiblePercent=" + visiblePercent);
+                + " visiblePercent=" + visiblePercent
+                + " guideHeight=" + guideHeight
+                + " hiddenHeightPx=" + hiddenHeightPx
+                + " lineTop=" + lineTop);
+    }
+
+    private void configureEdgeToEdge() {
+        Window window = getWindow();
+        window.setFlags(
+                WindowManager.LayoutParams.FLAG_FULLSCREEN,
+                WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        View decorView = window.getDecorView();
+        decorView.setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN);
+    }
+
+    private void rememberControlSheetMargins() {
+        ViewGroup.LayoutParams layoutParams = mControlSheetView.getLayoutParams();
+        if (layoutParams instanceof FrameLayout.LayoutParams frameLayoutParams) {
+            mSheetBaseLeftMargin = frameLayoutParams.leftMargin;
+            mSheetBaseTopMargin = frameLayoutParams.topMargin;
+            mSheetBaseRightMargin = frameLayoutParams.rightMargin;
+            mSheetBaseBottomMargin = frameLayoutParams.bottomMargin;
+        }
+    }
+
+    private void applyWindowInsets() {
+        mControlSheetView.setOnApplyWindowInsetsListener((view, insets) -> {
+            ViewGroup.LayoutParams layoutParams = view.getLayoutParams();
+            if (layoutParams instanceof FrameLayout.LayoutParams frameLayoutParams) {
+                frameLayoutParams.leftMargin =
+                        mSheetBaseLeftMargin + insets.getSystemWindowInsetLeft();
+                frameLayoutParams.topMargin = mSheetBaseTopMargin;
+                frameLayoutParams.rightMargin =
+                        mSheetBaseRightMargin + insets.getSystemWindowInsetRight();
+                frameLayoutParams.bottomMargin =
+                        mSheetBaseBottomMargin + insets.getSystemWindowInsetBottom();
+                view.setLayoutParams(frameLayoutParams);
+            }
+            return insets;
+        });
+        mControlSheetView.requestApplyInsets();
+    }
+
+    private int clamp(int value, int min, int max) {
+        if (value < min) {
+            return min;
+        }
+        if (value > max) {
+            return max;
+        }
+        return value;
+    }
+
+    private int dpToPx(int dp) {
+        return Math.round(getResources().getDisplayMetrics().density * dp);
     }
 }

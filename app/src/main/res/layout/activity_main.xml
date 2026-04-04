@@ -1,38 +1,53 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/screen_root"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:background="#EEE8DC">
+
+    <FrameLayout
+        android:id="@+id/guide_host"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#EEE8DC">
+
+        <View
+            android:id="@+id/preview_bottom"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#E8E0CF" />
+
+        <View
+            android:id="@+id/preview_top"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:background="#D9000000" />
+    </FrameLayout>
 
     <LinearLayout
+        android:id="@+id/control_sheet"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_marginLeft="16dp"
+        android:layout_marginTop="16dp"
+        android:layout_marginRight="16dp"
+        android:layout_marginBottom="16dp"
+        android:background="@drawable/control_sheet_background"
+        android:elevation="8dp"
         android:orientation="vertical"
-        android:padding="20dp">
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/config_title"
-            android:textAppearance="@android:style/TextAppearance.Material.Headline" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="@string/config_summary"
-            android:textAppearance="@android:style/TextAppearance.Material.Body1" />
+        android:padding="18dp">
 
         <Switch
             android:id="@+id/enable_switch"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
             android:text="@string/config_enable" />
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
+            android:layout_marginTop="14dp"
             android:text="@string/config_ratio_label"
             android:textAppearance="@android:style/TextAppearance.Material.Medium" />
 
@@ -40,7 +55,7 @@
             android:id="@+id/ratio_seekbar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp" />
+            android:layout_marginTop="6dp" />
 
         <TextView
             android:id="@+id/ratio_value"
@@ -50,47 +65,39 @@
             android:textAppearance="@android:style/TextAppearance.Material.Body1" />
 
         <TextView
+            android:id="@+id/preview_label"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:text="@string/preview_label"
-            android:textAppearance="@android:style/TextAppearance.Material.Medium" />
-
-        <LinearLayout
-            android:id="@+id/preview_panel"
-            android:layout_width="match_parent"
-            android:layout_height="180dp"
-            android:layout_marginTop="10dp"
-            android:background="#D7D7D7"
-            android:orientation="vertical"
-            android:padding="1dp">
-
-            <TextView
-                android:id="@+id/preview_top"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="0.18"
-                android:background="#000000"
-                android:gravity="center"
-                android:text="@string/preview_hidden"
-                android:textColor="#FFFFFF" />
-
-            <TextView
-                android:id="@+id/preview_bottom"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="0.82"
-                android:background="#E7F0D6"
-                android:gravity="center"
-                android:text="@string/preview_visible"
-                android:textColor="#111111" />
-        </LinearLayout>
+            android:layout_marginTop="6dp"
+            android:text="@string/preview_hint"
+            android:textAppearance="@android:style/TextAppearance.Material.Small" />
 
         <Button
             android:id="@+id/apply_button"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="16dp"
             android:text="@string/config_apply" />
     </LinearLayout>
-</ScrollView>
+
+    <View
+        android:id="@+id/boundary_line"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:background="#FF6A3D"
+        android:elevation="16dp" />
+
+    <TextView
+        android:id="@+id/boundary_badge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="16dp"
+        android:background="@drawable/boundary_badge_background"
+        android:elevation="16dp"
+        android:paddingLeft="12dp"
+        android:paddingTop="6dp"
+        android:paddingRight="12dp"
+        android:paddingBottom="6dp"
+        android:textColor="#FFFFFF"
+        android:textSize="13sp" />
+</FrameLayout>

@@ -12,4 +12,8 @@
     <string name="preview_label">预览</string>
     <string name="preview_hidden">黑区</string>
     <string name="preview_visible">逻辑屏幕</string>
+    <string name="preview_hint">这条线就是逻辑屏幕起点</string>
+    <string name="preview_ratio_enabled">边界线位于屏幕顶部下方 %1$.1f%%</string>
+    <string name="preview_ratio_disabled">当前未启用边界线</string>
+    <string name="preview_boundary_badge">边界 %1$.1f%%</string>
 </resources>
