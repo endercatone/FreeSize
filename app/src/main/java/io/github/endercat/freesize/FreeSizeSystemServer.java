@@ -112,17 +112,17 @@ public final class FreeSizeSystemServer {
                                     + " before displayInfo=" + describeDisplayInfo(displayInfo)
                                     + " config=" + sConfig);
                         }
-                        int heightDelta = applyLogicalCropFromBaseDisplay(param.thisObject, displayInfo);
-                        if (heightDelta <= 0) {
+                        int cropDelta = applyLogicalCropFromBaseDisplay(param.thisObject, displayInfo);
+                        if (cropDelta <= 0) {
                             if (shouldLogCall(count)) {
                                 FreeSizeLog.i("onDisplayInfoChanged#" + count
-                                        + " skip heightDelta=0 config=" + sConfig);
+                                        + " skip cropDelta=0 config=" + sConfig);
                             }
                             return;
                         }
                         pushDisplayOverride(param.thisObject, displayInfo);
                         FreeSizeLog.i("onDisplayInfoChanged#" + count
-                                + " applied heightDelta=" + heightDelta
+                                + " applied cropDelta=" + cropDelta
                                 + " displayInfo=" + describeDisplayInfo(displayInfo));
                     } catch (Throwable throwable) {
                         FreeSizeLog.e("onDisplayInfoChanged hook failed", throwable);
@@ -171,10 +171,10 @@ public final class FreeSizeSystemServer {
                                     + " config=" + sConfig);
                         }
                         if (param.getResult() != null) {
-                            int hiddenHeight = applyLogicalCrop(displayInfo);
-                            if (hiddenHeight > 0) {
+                            int cropDelta = applyLogicalCrop(displayInfo);
+                            if (cropDelta > 0) {
                                 FreeSizeLog.i("computeScreenConfiguration#" + count
-                                        + " cropped return hiddenHeight=" + hiddenHeight
+                                        + " cropped return cropDelta=" + cropDelta
                                         + " displayInfo=" + describeDisplayInfo(displayInfo));
                             }
                         }
@@ -240,17 +240,40 @@ public final class FreeSizeSystemServer {
                             param.args[1], "getDisplayDeviceInfoLocked");
                     boolean rotated = currentOrientation == Surface.ROTATION_90
                             || currentOrientation == Surface.ROTATION_270;
+                    int physicalWidth = rotated
+                            ? XposedHelpers.getIntField(deviceInfo, "height")
+                            : XposedHelpers.getIntField(deviceInfo, "width");
                     int physicalHeight = rotated
                             ? XposedHelpers.getIntField(deviceInfo, "width")
                             : XposedHelpers.getIntField(deviceInfo, "height");
                     Rect adjustedDisplayRect = new Rect(currentDisplayRect);
-                    adjustedDisplayRect.offsetTo(
-                            currentDisplayRect.left,
-                            physicalHeight - currentDisplayRect.height());
+                    switch (currentOrientation) {
+                        case Surface.ROTATION_0:
+                            adjustedDisplayRect.offsetTo(
+                                    currentDisplayRect.left,
+                                    physicalHeight - currentDisplayRect.height());
+                            break;
+                        case Surface.ROTATION_90:
+                            adjustedDisplayRect.offsetTo(
+                                    physicalWidth - currentDisplayRect.width(),
+                                    currentDisplayRect.top);
+                            break;
+                        case Surface.ROTATION_180:
+                            adjustedDisplayRect.offsetTo(currentDisplayRect.left, 0);
+                            break;
+                        case Surface.ROTATION_270:
+                            adjustedDisplayRect.offsetTo(0, currentDisplayRect.top);
+                            break;
+                        default:
+                            FreeSizeLog.w("configureDisplayLocked#" + count
+                                    + " unexpected orientation=" + currentOrientation);
+                            return;
+                    }
                     if (adjustedDisplayRect.equals(currentDisplayRect)) {
                         if (shouldLogCall(count)) {
                             FreeSizeLog.i("configureDisplayLocked#" + count
                                     + " unchanged current=" + describeRect(currentDisplayRect)
+                                    + " physicalWidth=" + physicalWidth
                                     + " physicalHeight=" + physicalHeight
                                     + " orientation=" + currentOrientation);
                         }
@@ -270,6 +293,7 @@ public final class FreeSizeSystemServer {
                             + " current=" + describeRect(currentDisplayRect)
                             + " adjusted=" + describeRect(adjustedDisplayRect)
                             + " layer=" + describeRect(currentLayerStackRect)
+                            + " physicalWidth=" + physicalWidth
                             + " physicalHeight=" + physicalHeight
                             + " orientation=" + currentOrientation);
                 } catch (Throwable throwable) {
@@ -292,34 +316,21 @@ public final class FreeSizeSystemServer {
 
     private static int applyLogicalCrop(Object displayInfo) {
         ModuleConfig config = sConfig;
-        int logicalHeight = XposedHelpers.getIntField(displayInfo, "logicalHeight");
-        int hiddenHeight = config.topInsetPx(logicalHeight);
-        if (hiddenHeight <= 0) {
+        if (!config.enabled) {
             return 0;
         }
-        XposedHelpers.setIntField(
-                displayInfo, "logicalHeight", Math.max(1, logicalHeight - hiddenHeight));
-        XposedHelpers.setIntField(
-                displayInfo,
-                "appHeight",
-                Math.max(1, XposedHelpers.getIntField(displayInfo, "appHeight") - hiddenHeight));
-        XposedHelpers.setIntField(
-                displayInfo,
-                "smallestNominalAppHeight",
-                Math.max(
-                        1,
-                        XposedHelpers.getIntField(displayInfo, "smallestNominalAppHeight")
-                                - hiddenHeight));
-        XposedHelpers.setIntField(
-                displayInfo,
-                "largestNominalAppHeight",
-                Math.max(
-                        1,
-                        XposedHelpers.getIntField(displayInfo, "largestNominalAppHeight")
-                                - hiddenHeight));
-        FreeSizeLog.d("applyLogicalCrop hiddenHeight=" + hiddenHeight
-                + " result=" + describeDisplayInfo(displayInfo));
-        return hiddenHeight;
+        int referenceHeight = Math.max(
+                XposedHelpers.getIntField(displayInfo, "logicalWidth"),
+                XposedHelpers.getIntField(displayInfo, "logicalHeight"));
+        int physicalTopInset = config.topInsetPx(referenceHeight);
+        int cropDelta = applyLogicalCropForPhysicalTop(displayInfo, referenceHeight, physicalTopInset);
+        if (cropDelta > 0) {
+            FreeSizeLog.d("applyLogicalCrop referenceHeight=" + referenceHeight
+                    + " physicalTopInset=" + physicalTopInset
+                    + " cropDelta=" + cropDelta
+                    + " result=" + describeDisplayInfo(displayInfo));
+        }
+        return cropDelta;
     }
 
     private static int applyLogicalCropFromBaseDisplay(Object displayContent, Object displayInfo) {
@@ -327,48 +338,93 @@ public final class FreeSizeSystemServer {
         if (!config.enabled) {
             return 0;
         }
-        int rotation = XposedHelpers.getIntField(displayInfo, "rotation");
-        boolean rotated = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
-        int baseDisplayWidth = XposedHelpers.getIntField(displayContent, "mBaseDisplayWidth");
         int baseDisplayHeight = XposedHelpers.getIntField(displayContent, "mBaseDisplayHeight");
-        int fullLogicalHeight = rotated ? baseDisplayWidth : baseDisplayHeight;
-        if (fullLogicalHeight <= 1) {
+        if (baseDisplayHeight <= 1) {
             return applyLogicalCrop(displayInfo);
         }
-        int hiddenHeight = config.topInsetPx(fullLogicalHeight);
-        if (hiddenHeight <= 0) {
+        int physicalTopInset = config.topInsetPx(baseDisplayHeight);
+        int cropDelta = applyLogicalCropForPhysicalTop(
+                displayInfo, baseDisplayHeight, physicalTopInset);
+        if (cropDelta > 0) {
+            FreeSizeLog.d("applyLogicalCropFromBaseDisplay baseDisplayHeight=" + baseDisplayHeight
+                    + " physicalTopInset=" + physicalTopInset
+                    + " cropDelta=" + cropDelta
+                    + " result=" + describeDisplayInfo(displayInfo));
+        }
+        return cropDelta;
+    }
+
+    private static int applyLogicalCropForPhysicalTop(
+            Object displayInfo, int referenceHeight, int physicalTopInset) {
+        if (referenceHeight <= 1 || physicalTopInset <= 0) {
             return 0;
         }
-        int targetLogicalHeight = Math.max(1, fullLogicalHeight - hiddenHeight);
-        int currentLogicalHeight = XposedHelpers.getIntField(displayInfo, "logicalHeight");
-        int heightDelta = currentLogicalHeight - targetLogicalHeight;
-        if (heightDelta <= 0) {
+        int rotation = XposedHelpers.getIntField(displayInfo, "rotation");
+        boolean cropWidth = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
+        int targetSize = Math.max(1, referenceHeight - physicalTopInset);
+        int currentSize = cropWidth
+                ? XposedHelpers.getIntField(displayInfo, "logicalWidth")
+                : XposedHelpers.getIntField(displayInfo, "logicalHeight");
+        int cropDelta = currentSize - targetSize;
+        if (cropDelta <= 0) {
             return 0;
         }
-        XposedHelpers.setIntField(displayInfo, "logicalHeight", targetLogicalHeight);
+        if (cropWidth) {
+            shrinkDisplayInfoWidth(displayInfo, cropDelta);
+        } else {
+            shrinkDisplayInfoHeight(displayInfo, cropDelta);
+        }
+        return cropDelta;
+    }
+
+    private static void shrinkDisplayInfoWidth(Object displayInfo, int cropDelta) {
+        XposedHelpers.setIntField(
+                displayInfo,
+                "logicalWidth",
+                Math.max(1, XposedHelpers.getIntField(displayInfo, "logicalWidth") - cropDelta));
+        XposedHelpers.setIntField(
+                displayInfo,
+                "appWidth",
+                Math.max(1, XposedHelpers.getIntField(displayInfo, "appWidth") - cropDelta));
+        XposedHelpers.setIntField(
+                displayInfo,
+                "smallestNominalAppWidth",
+                Math.max(
+                        1,
+                        XposedHelpers.getIntField(displayInfo, "smallestNominalAppWidth")
+                                - cropDelta));
+        XposedHelpers.setIntField(
+                displayInfo,
+                "largestNominalAppWidth",
+                Math.max(
+                        1,
+                        XposedHelpers.getIntField(displayInfo, "largestNominalAppWidth")
+                                - cropDelta));
+    }
+
+    private static void shrinkDisplayInfoHeight(Object displayInfo, int cropDelta) {
+        XposedHelpers.setIntField(
+                displayInfo,
+                "logicalHeight",
+                Math.max(1, XposedHelpers.getIntField(displayInfo, "logicalHeight") - cropDelta));
         XposedHelpers.setIntField(
                 displayInfo,
                 "appHeight",
-                Math.max(1, XposedHelpers.getIntField(displayInfo, "appHeight") - heightDelta));
+                Math.max(1, XposedHelpers.getIntField(displayInfo, "appHeight") - cropDelta));
         XposedHelpers.setIntField(
                 displayInfo,
                 "smallestNominalAppHeight",
                 Math.max(
                         1,
                         XposedHelpers.getIntField(displayInfo, "smallestNominalAppHeight")
-                                - heightDelta));
+                                - cropDelta));
         XposedHelpers.setIntField(
                 displayInfo,
                 "largestNominalAppHeight",
                 Math.max(
                         1,
                         XposedHelpers.getIntField(displayInfo, "largestNominalAppHeight")
-                                - heightDelta));
-        FreeSizeLog.d("applyLogicalCropFromBaseDisplay fullLogicalHeight=" + fullLogicalHeight
-                + " hiddenHeight=" + hiddenHeight
-                + " heightDelta=" + heightDelta
-                + " result=" + describeDisplayInfo(displayInfo));
-        return heightDelta;
+                                - cropDelta));
     }
 
     private static void normalizeConfiguration(Configuration configuration, Object displayInfo) {
