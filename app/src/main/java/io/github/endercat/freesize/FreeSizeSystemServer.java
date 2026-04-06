@@ -23,6 +23,7 @@ import android.view.WindowManager;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import de.robv.android.xposed.XC_MethodHook;
@@ -567,9 +568,37 @@ public final class FreeSizeSystemServer {
     private static boolean applyDisplayInfoPolicyFromBaseDisplay(
             Object displayContent, Object displayInfo) {
         ModuleConfig config = sConfig;
-        return config.enabled
-                && config.isCropMode()
-                && applyLogicalCropFromBaseDisplay(displayContent, displayInfo) > 0;
+        boolean changed = false;
+        if (config.enabled && config.isCropMode()) {
+            changed = applyLogicalCropFromBaseDisplay(displayContent, displayInfo) > 0;
+        }
+        return syncDisplayCutoutForCurrentRotation(displayContent, displayInfo) || changed;
+    }
+
+    private static boolean syncDisplayCutoutForCurrentRotation(
+            Object displayContent, Object displayInfo) {
+        try {
+            int rotation = XposedHelpers.getIntField(displayInfo, "rotation");
+            Object wmDisplayCutout = XposedHelpers.callMethod(
+                    displayContent, "calculateDisplayCutoutForRotation", rotation);
+            DisplayCutout targetCutout = unwrapWmDisplayCutout(wmDisplayCutout);
+            if (targetCutout == null && wmDisplayCutout instanceof DisplayCutout) {
+                targetCutout = (DisplayCutout) wmDisplayCutout;
+            }
+            DisplayCutout currentCutout = readDisplayCutout(displayInfo);
+            if (Objects.equals(currentCutout, targetCutout)) {
+                return false;
+            }
+            writeDisplayCutout(displayInfo, targetCutout);
+            FreeSizeLog.i("syncDisplayCutoutForCurrentRotation"
+                    + " rotation=" + rotation
+                    + " cutout=" + describeDisplayCutout(currentCutout)
+                    + "->" + describeDisplayCutout(targetCutout));
+            return true;
+        } catch (Throwable throwable) {
+            FreeSizeLog.e("syncDisplayCutoutForCurrentRotation failed", throwable);
+            return false;
+        }
     }
 
     private static DisplayCutout buildPhysicalTopCutout(
@@ -751,6 +780,9 @@ public final class FreeSizeSystemServer {
 
     private static Object adaptDisplayCutoutValue(Class<?> fieldType, DisplayCutout displayCutout)
             throws Throwable {
+        if (displayCutout == null) {
+            return null;
+        }
         if (fieldType.isInstance(displayCutout) || fieldType == Object.class) {
             return displayCutout;
         }
