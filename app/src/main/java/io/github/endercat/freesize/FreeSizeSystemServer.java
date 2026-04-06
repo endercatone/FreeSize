@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.Configuration;
+import android.graphics.Insets;
 import android.database.ContentObserver;
 import android.graphics.Point;
 import android.graphics.Rect;
@@ -13,9 +14,13 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.Display;
+import android.view.DisplayCutout;
 import android.view.Surface;
 import android.view.SurfaceControl;
+import android.view.WindowManager;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -24,6 +29,10 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 public final class FreeSizeSystemServer {
+    private static final int TYPE_STATUS_BAR_PANEL = 2014;
+    private static final int TYPE_STATUS_BAR_SUB_PANEL = 2017;
+    private static final int TYPE_NOTIFICATION_SHADE = 2040;
+    private static final int TYPE_STATUS_BAR_ADDITIONAL = 2041;
     private static volatile ModuleConfig sConfig = ModuleConfig.defaultConfig();
     private static volatile Object sWindowManagerService;
     private static volatile boolean sInstalled;
@@ -32,6 +41,8 @@ public final class FreeSizeSystemServer {
     private static final AtomicInteger sUpdateDisplayCallCount = new AtomicInteger();
     private static final AtomicInteger sComputeConfigCallCount = new AtomicInteger();
     private static final AtomicInteger sProjectionCallCount = new AtomicInteger();
+    private static final AtomicInteger sCutoutCalcCallCount = new AtomicInteger();
+    private static volatile boolean sLastAppliedEnabled = ConfigContract.DEFAULT_ENABLED;
 
     private FreeSizeSystemServer() {
     }
@@ -52,6 +63,11 @@ public final class FreeSizeSystemServer {
             hookDisplayContent(classLoader);
         } catch (Throwable throwable) {
             FreeSizeLog.e("hookDisplayContent failed", throwable);
+        }
+        try {
+            hookWindowState(classLoader);
+        } catch (Throwable throwable) {
+            FreeSizeLog.e("hookWindowState failed", throwable);
         }
         try {
             hookLogicalDisplay(classLoader);
@@ -84,12 +100,59 @@ public final class FreeSizeSystemServer {
         });
     }
 
+    private static void hookWindowState(ClassLoader classLoader) {
+        Class<?> windowStateClass = XposedHelpers.findClass(
+                "com.android.server.wm.WindowState", classLoader);
+        boolean hooked = false;
+        for (Method method : windowStateClass.getDeclaredMethods()) {
+            if (!"getInsetsState".equals(method.getName())) {
+                continue;
+            }
+            method.setAccessible(true);
+            XposedBridge.hookMethod(method, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        ModuleConfig config = sConfig;
+                        if (!config.enabled || !config.isCutoutMode()) {
+                            return;
+                        }
+                        if (!shouldExcludeWindowFromFauxCutout(param.thisObject)) {
+                            return;
+                        }
+                        Object insetsState = param.getResult();
+                        if (insetsState == null) {
+                            return;
+                        }
+                        Object clonedInsetsState = cloneInsetsState(insetsState);
+                        if (clonedInsetsState == null) {
+                            return;
+                        }
+                        XposedHelpers.callMethod(
+                                clonedInsetsState,
+                                "setDisplayCutout",
+                                new DisplayCutout.Builder().build());
+                        param.setResult(clonedInsetsState);
+                    } catch (Throwable throwable) {
+                        FreeSizeLog.e("getInsetsState hook failed", throwable);
+                    }
+                }
+            });
+            hooked = true;
+            FreeSizeLog.i("hooked " + describeMethod(method));
+        }
+        if (!hooked) {
+            FreeSizeLog.w("missing WindowState.getInsetsState overload");
+        }
+    }
+
     private static void hookDisplayContent(ClassLoader classLoader) {
         Class<?> displayContentClass = XposedHelpers.findClass(
                 "com.android.server.wm.DisplayContent", classLoader);
         logDeclaredMethods(displayContentClass, "updateDisplayAndOrientation");
         logDeclaredMethods(displayContentClass, "computeScreenConfiguration");
         logDeclaredMethods(displayContentClass, "onDisplayInfoChanged");
+        logDeclaredMethods(displayContentClass, "calculateDisplayCutoutForRotation");
 
         Method onDisplayInfoChangedMethod = findDeclaredMethod(
                 displayContentClass, "onDisplayInfoChanged", 0);
@@ -112,17 +175,22 @@ public final class FreeSizeSystemServer {
                                     + " before displayInfo=" + describeDisplayInfo(displayInfo)
                                     + " config=" + sConfig);
                         }
-                        int cropDelta = applyLogicalCropFromBaseDisplay(param.thisObject, displayInfo);
-                        if (cropDelta <= 0) {
+                        boolean shouldPushOverride = applyDisplayInfoPolicyFromBaseDisplay(
+                                param.thisObject, displayInfo);
+                        if (!shouldPushOverride && !sConfig.enabled && sLastAppliedEnabled) {
+                            shouldPushOverride = true;
+                        }
+                        if (!shouldPushOverride) {
                             if (shouldLogCall(count)) {
                                 FreeSizeLog.i("onDisplayInfoChanged#" + count
-                                        + " skip cropDelta=0 config=" + sConfig);
+                                        + " skip config=" + sConfig);
                             }
                             return;
                         }
                         pushDisplayOverride(param.thisObject, displayInfo);
+                        sLastAppliedEnabled = sConfig.enabled;
                         FreeSizeLog.i("onDisplayInfoChanged#" + count
-                                + " applied cropDelta=" + cropDelta
+                                + " applied mode=" + sConfig.mode
                                 + " displayInfo=" + describeDisplayInfo(displayInfo));
                     } catch (Throwable throwable) {
                         FreeSizeLog.e("onDisplayInfoChanged hook failed", throwable);
@@ -132,6 +200,46 @@ public final class FreeSizeSystemServer {
             FreeSizeLog.i("hooked " + describeMethod(onDisplayInfoChangedMethod));
         } else {
             FreeSizeLog.w("missing DisplayContent.onDisplayInfoChanged");
+        }
+
+        Method calculateDisplayCutoutForRotationMethod = findDeclaredMethod(
+                displayContentClass, "calculateDisplayCutoutForRotation", 1);
+        if (calculateDisplayCutoutForRotationMethod != null) {
+            calculateDisplayCutoutForRotationMethod.setAccessible(true);
+            XposedBridge.hookMethod(calculateDisplayCutoutForRotationMethod, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        int count = sCutoutCalcCallCount.incrementAndGet();
+                        if (!isDefaultDisplay(param.thisObject)) {
+                            return;
+                        }
+                        ModuleConfig config = sConfig;
+                        if (!config.enabled || !config.isCutoutMode()) {
+                            return;
+                        }
+                        Method method = (Method) param.method;
+                        int rotation = (int) param.args[0];
+                        Object overriddenCutout = buildFauxWmDisplayCutoutForRotation(
+                                param.thisObject, rotation, param.getResult(), method.getReturnType());
+                        if (overriddenCutout == null) {
+                            return;
+                        }
+                        param.setResult(overriddenCutout);
+                        if (shouldLogCall(count)) {
+                            FreeSizeLog.i("calculateDisplayCutoutForRotation#" + count
+                                    + " rotation=" + rotation
+                                    + " result=" + describeWmDisplayCutout(overriddenCutout)
+                                    + " config=" + config);
+                        }
+                    } catch (Throwable throwable) {
+                        FreeSizeLog.e("calculateDisplayCutoutForRotation hook failed", throwable);
+                    }
+                }
+            });
+            FreeSizeLog.i("hooked " + describeMethod(calculateDisplayCutoutForRotationMethod));
+        } else {
+            FreeSizeLog.w("missing DisplayContent.calculateDisplayCutoutForRotation");
         }
 
         boolean hookedComputeScreenConfiguration = false;
@@ -170,13 +278,10 @@ public final class FreeSizeSystemServer {
                                     + " wmConfig=" + describeConfiguration(configuration)
                                     + " config=" + sConfig);
                         }
-                        if (param.getResult() != null) {
-                            int cropDelta = applyLogicalCrop(displayInfo);
-                            if (cropDelta > 0) {
-                                FreeSizeLog.i("computeScreenConfiguration#" + count
-                                        + " cropped return cropDelta=" + cropDelta
-                                        + " displayInfo=" + describeDisplayInfo(displayInfo));
-                            }
+                        if (applyDisplayInfoPolicyFromBaseDisplay(param.thisObject, displayInfo)) {
+                            FreeSizeLog.i("computeScreenConfiguration#" + count
+                                    + " applied mode=" + sConfig.mode
+                                    + " displayInfo=" + describeDisplayInfo(displayInfo));
                         }
                         normalizeConfiguration(configuration, displayInfo);
                         if (shouldLogCall(count) || sConfig.enabled) {
@@ -217,7 +322,7 @@ public final class FreeSizeSystemServer {
                         return;
                     }
                     ModuleConfig config = sConfig;
-                    if (!config.enabled) {
+                    if (!config.enabled || !config.isCropMode()) {
                         if (shouldLogCall(count)) {
                             FreeSizeLog.i("configureDisplayLocked#" + count
                                     + " skip config=" + config);
@@ -316,7 +421,7 @@ public final class FreeSizeSystemServer {
 
     private static int applyLogicalCrop(Object displayInfo) {
         ModuleConfig config = sConfig;
-        if (!config.enabled) {
+        if (!config.enabled || !config.isCropMode()) {
             return 0;
         }
         int referenceHeight = Math.max(
@@ -335,7 +440,7 @@ public final class FreeSizeSystemServer {
 
     private static int applyLogicalCropFromBaseDisplay(Object displayContent, Object displayInfo) {
         ModuleConfig config = sConfig;
-        if (!config.enabled) {
+        if (!config.enabled || !config.isCropMode()) {
             return 0;
         }
         int baseDisplayHeight = XposedHelpers.getIntField(displayContent, "mBaseDisplayHeight");
@@ -352,6 +457,281 @@ public final class FreeSizeSystemServer {
                     + " result=" + describeDisplayInfo(displayInfo));
         }
         return cropDelta;
+    }
+
+    private static boolean applyDisplayInfoPolicyFromBaseDisplay(
+            Object displayContent, Object displayInfo) {
+        ModuleConfig config = sConfig;
+        return config.enabled
+                && config.isCropMode()
+                && applyLogicalCropFromBaseDisplay(displayContent, displayInfo) > 0;
+    }
+
+    private static DisplayCutout buildPhysicalTopCutout(
+            int logicalWidth, int logicalHeight, int rotation, int physicalTopInset) {
+        int inset = Math.max(1, physicalTopInset);
+        DisplayCutout.Builder builder = new DisplayCutout.Builder();
+        switch (rotation) {
+            case Surface.ROTATION_0:
+                builder.setSafeInsets(Insets.of(0, inset, 0, 0));
+                builder.setBoundingRectTop(new Rect(0, 0, logicalWidth, inset));
+                break;
+            case Surface.ROTATION_90:
+                builder.setSafeInsets(Insets.of(inset, 0, 0, 0));
+                builder.setBoundingRectLeft(new Rect(0, 0, inset, logicalHeight));
+                break;
+            case Surface.ROTATION_180:
+                builder.setSafeInsets(Insets.of(0, 0, 0, inset));
+                builder.setBoundingRectBottom(new Rect(
+                        0, Math.max(0, logicalHeight - inset), logicalWidth, logicalHeight));
+                break;
+            case Surface.ROTATION_270:
+                builder.setSafeInsets(Insets.of(0, 0, inset, 0));
+                builder.setBoundingRectRight(new Rect(
+                        Math.max(0, logicalWidth - inset), 0, logicalWidth, logicalHeight));
+                break;
+            default:
+                return null;
+        }
+        return builder.build();
+    }
+
+    private static Object buildFauxWmDisplayCutoutForRotation(
+            Object displayContent,
+            int rotation,
+            Object baseWmDisplayCutout,
+            Class<?> returnType) throws Throwable {
+        int naturalWidth = XposedHelpers.getIntField(displayContent, "mBaseDisplayWidth");
+        int naturalHeight = XposedHelpers.getIntField(displayContent, "mBaseDisplayHeight");
+        if (naturalWidth <= 0 || naturalHeight <= 0) {
+            Object displayInfo = XposedHelpers.getObjectField(displayContent, "mDisplayInfo");
+            if (displayInfo == null) {
+                return baseWmDisplayCutout;
+            }
+            naturalWidth = XposedHelpers.getIntField(displayInfo, "logicalWidth");
+            naturalHeight = XposedHelpers.getIntField(displayInfo, "logicalHeight");
+            if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) {
+                int swap = naturalWidth;
+                naturalWidth = naturalHeight;
+                naturalHeight = swap;
+            }
+        }
+
+        int physicalTopInset = sConfig.topInsetPx(naturalHeight);
+        if (physicalTopInset <= 0) {
+            return baseWmDisplayCutout;
+        }
+
+        boolean rotated = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
+        int displayWidth = rotated ? naturalHeight : naturalWidth;
+        int displayHeight = rotated ? naturalWidth : naturalHeight;
+        DisplayCutout baseCutout = unwrapWmDisplayCutout(baseWmDisplayCutout);
+        DisplayCutout fauxCutout = buildPhysicalTopCutout(
+                displayWidth, displayHeight, rotation, physicalTopInset);
+        DisplayCutout mergedCutout = mergeDisplayCutout(baseCutout, fauxCutout);
+        if (mergedCutout == null) {
+            return baseWmDisplayCutout;
+        }
+
+        if (returnType == DisplayCutout.class
+                || DisplayCutout.class.isAssignableFrom(returnType)
+                || baseWmDisplayCutout instanceof DisplayCutout) {
+            return mergedCutout;
+        }
+
+        ClassLoader classLoader = displayContent.getClass().getClassLoader();
+        Class<?> wmDisplayCutoutClass = XposedHelpers.findClass(
+                "com.android.server.wm.utils.WmDisplayCutout", classLoader);
+        Method computeSafeInsetsMethod = wmDisplayCutoutClass.getDeclaredMethod(
+                "computeSafeInsets", DisplayCutout.class, int.class, int.class);
+        computeSafeInsetsMethod.setAccessible(true);
+        return computeSafeInsetsMethod.invoke(null, mergedCutout, displayWidth, displayHeight);
+    }
+
+    private static DisplayCutout mergeDisplayCutout(DisplayCutout base, DisplayCutout overlay) {
+        if (overlay == null) {
+            return base;
+        }
+        if (base == null) {
+            return overlay;
+        }
+        DisplayCutout.Builder builder = new DisplayCutout.Builder();
+        builder.setSafeInsets(Insets.of(
+                Math.max(base.getSafeInsetLeft(), overlay.getSafeInsetLeft()),
+                Math.max(base.getSafeInsetTop(), overlay.getSafeInsetTop()),
+                Math.max(base.getSafeInsetRight(), overlay.getSafeInsetRight()),
+                Math.max(base.getSafeInsetBottom(), overlay.getSafeInsetBottom())));
+        builder.setWaterfallInsets(Insets.max(
+                base.getWaterfallInsets(), overlay.getWaterfallInsets()));
+
+        Rect left = unionRect(base.getBoundingRectLeft(), overlay.getBoundingRectLeft());
+        Rect top = unionRect(base.getBoundingRectTop(), overlay.getBoundingRectTop());
+        Rect right = unionRect(base.getBoundingRectRight(), overlay.getBoundingRectRight());
+        Rect bottom = unionRect(base.getBoundingRectBottom(), overlay.getBoundingRectBottom());
+        if (left != null) {
+            builder.setBoundingRectLeft(left);
+        }
+        if (top != null) {
+            builder.setBoundingRectTop(top);
+        }
+        if (right != null) {
+            builder.setBoundingRectRight(right);
+        }
+        if (bottom != null) {
+            builder.setBoundingRectBottom(bottom);
+        }
+        return builder.build();
+    }
+
+    private static Rect unionRect(Rect first, Rect second) {
+        boolean firstEmpty = first == null || first.isEmpty();
+        boolean secondEmpty = second == null || second.isEmpty();
+        if (firstEmpty && secondEmpty) {
+            return null;
+        }
+        if (firstEmpty) {
+            return new Rect(second);
+        }
+        if (secondEmpty) {
+            return new Rect(first);
+        }
+        Rect union = new Rect(first);
+        union.union(second);
+        return union;
+    }
+
+    private static DisplayCutout readDisplayCutout(Object displayInfo) {
+        try {
+            Field field = displayInfo.getClass().getDeclaredField("displayCutout");
+            field.setAccessible(true);
+            return unwrapDisplayCutout(field.get(displayInfo));
+        } catch (Throwable throwable) {
+            FreeSizeLog.e("readDisplayCutout failed", throwable);
+            return null;
+        }
+    }
+
+    private static DisplayCutout unwrapWmDisplayCutout(Object rawValue) {
+        if (rawValue == null) {
+            return null;
+        }
+        if (rawValue instanceof DisplayCutout displayCutout) {
+            return displayCutout;
+        }
+        Method getter = findCompatibleMethod(rawValue.getClass(), "getDisplayCutout");
+        if (getter != null) {
+            try {
+                Object value = getter.invoke(rawValue);
+                if (value instanceof DisplayCutout displayCutout) {
+                    return displayCutout;
+                }
+            } catch (Throwable throwable) {
+                FreeSizeLog.e("unwrapWmDisplayCutout failed", throwable);
+            }
+        }
+        return null;
+    }
+
+    private static void writeDisplayCutout(Object displayInfo, DisplayCutout displayCutout) {
+        try {
+            Field field = displayInfo.getClass().getDeclaredField("displayCutout");
+            field.setAccessible(true);
+            field.set(displayInfo, adaptDisplayCutoutValue(field.getType(), displayCutout));
+        } catch (Throwable throwable) {
+            FreeSizeLog.e("writeDisplayCutout failed", throwable);
+        }
+    }
+
+    private static Object adaptDisplayCutoutValue(Class<?> fieldType, DisplayCutout displayCutout)
+            throws Throwable {
+        if (fieldType.isInstance(displayCutout) || fieldType == Object.class) {
+            return displayCutout;
+        }
+        Constructor<?> directConstructor = findConstructor(fieldType, DisplayCutout.class);
+        if (directConstructor != null) {
+            return directConstructor.newInstance(displayCutout);
+        }
+        Constructor<?> emptyConstructor = findConstructor(fieldType);
+        if (emptyConstructor != null) {
+            Object wrapper = emptyConstructor.newInstance();
+            Method setter = findCompatibleMethod(fieldType, "set", DisplayCutout.class);
+            if (setter != null) {
+                setter.invoke(wrapper, displayCutout);
+                return wrapper;
+            }
+        }
+        throw new IllegalStateException("Unsupported displayCutout field type " + fieldType);
+    }
+
+    private static DisplayCutout unwrapDisplayCutout(Object rawValue) {
+        if (rawValue == null) {
+            return null;
+        }
+        if (rawValue instanceof DisplayCutout displayCutout) {
+            return displayCutout;
+        }
+        Method getter = findCompatibleMethod(rawValue.getClass(), "get");
+        if (getter == null) {
+            getter = findCompatibleMethod(rawValue.getClass(), "getDisplayCutout");
+        }
+        if (getter != null) {
+            try {
+                Object value = getter.invoke(rawValue);
+                if (value instanceof DisplayCutout displayCutout) {
+                    return displayCutout;
+                }
+            } catch (Throwable throwable) {
+                FreeSizeLog.e("unwrapDisplayCutout getter failed", throwable);
+            }
+        }
+        return null;
+    }
+
+    private static Constructor<?> findConstructor(Class<?> clazz, Class<?>... parameterTypes) {
+        try {
+            Constructor<?> constructor = clazz.getDeclaredConstructor(parameterTypes);
+            constructor.setAccessible(true);
+            return constructor;
+        } catch (NoSuchMethodException ignored) {
+            return null;
+        }
+    }
+
+    private static boolean shouldExcludeWindowFromFauxCutout(Object windowState) {
+        int baseType;
+        try {
+            baseType = (int) XposedHelpers.callMethod(windowState, "getBaseType");
+        } catch (Throwable throwable) {
+            Object attrs = XposedHelpers.getObjectField(windowState, "mAttrs");
+            baseType = XposedHelpers.getIntField(attrs, "type");
+        }
+        return baseType == WindowManager.LayoutParams.TYPE_STATUS_BAR
+                || baseType == TYPE_NOTIFICATION_SHADE
+                || baseType == TYPE_STATUS_BAR_ADDITIONAL
+                || baseType == TYPE_STATUS_BAR_PANEL
+                || baseType == TYPE_STATUS_BAR_SUB_PANEL;
+    }
+
+    private static Object cloneInsetsState(Object insetsState) throws Throwable {
+        Constructor<?> constructor = findConstructor(insetsState.getClass(), insetsState.getClass());
+        if (constructor != null) {
+            return constructor.newInstance(insetsState);
+        }
+        constructor = findConstructor(insetsState.getClass(), insetsState.getClass(), boolean.class);
+        if (constructor != null) {
+            return constructor.newInstance(insetsState, true);
+        }
+        return null;
+    }
+
+    private static Method findCompatibleMethod(Class<?> clazz, String name, Class<?>... parameterTypes) {
+        try {
+            Method method = clazz.getDeclaredMethod(name, parameterTypes);
+            method.setAccessible(true);
+            return method;
+        } catch (NoSuchMethodException ignored) {
+            return null;
+        }
     }
 
     private static int applyLogicalCropForPhysicalTop(
@@ -615,6 +995,7 @@ public final class FreeSizeSystemServer {
     }
 
     private static String describeDisplayInfo(Object displayInfo) {
+        DisplayCutout displayCutout = readDisplayCutout(displayInfo);
         return "{" +
                 "logical=" + XposedHelpers.getIntField(displayInfo, "logicalWidth")
                 + "x" + XposedHelpers.getIntField(displayInfo, "logicalHeight")
@@ -622,7 +1003,22 @@ public final class FreeSizeSystemServer {
                 + "x" + XposedHelpers.getIntField(displayInfo, "appHeight")
                 + ", rotation=" + XposedHelpers.getIntField(displayInfo, "rotation")
                 + ", density=" + XposedHelpers.getIntField(displayInfo, "logicalDensityDpi")
+                + ", cutout=" + describeDisplayCutout(displayCutout)
                 + "}";
+    }
+
+    private static String describeDisplayCutout(DisplayCutout displayCutout) {
+        if (displayCutout == null) {
+            return "null";
+        }
+        return displayCutout.getSafeInsetLeft()
+                + "/" + displayCutout.getSafeInsetTop()
+                + "/" + displayCutout.getSafeInsetRight()
+                + "/" + displayCutout.getSafeInsetBottom();
+    }
+
+    private static String describeWmDisplayCutout(Object wmDisplayCutout) {
+        return describeDisplayCutout(unwrapWmDisplayCutout(wmDisplayCutout));
     }
 
     private static String describeConfiguration(Configuration configuration) {

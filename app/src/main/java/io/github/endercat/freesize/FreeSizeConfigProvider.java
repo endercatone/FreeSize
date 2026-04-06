@@ -38,11 +38,13 @@ public final class FreeSizeConfigProvider extends ContentProvider {
                 + " config=" + config);
         MatrixCursor cursor = new MatrixCursor(new String[] {
                 ConfigContract.COLUMN_ENABLED,
-                ConfigContract.COLUMN_TOP_RATIO
+                ConfigContract.COLUMN_TOP_RATIO,
+                ConfigContract.COLUMN_MODE
         });
         cursor.addRow(new Object[] {
                 config.enabled ? 1 : 0,
-                config.topRatio
+                config.topRatio,
+                config.mode
         });
         return cursor;
     }
@@ -78,7 +80,10 @@ public final class FreeSizeConfigProvider extends ContentProvider {
         float ratio = values.containsKey(ConfigContract.COLUMN_TOP_RATIO)
                 ? values.getAsFloat(ConfigContract.COLUMN_TOP_RATIO)
                 : current.topRatio;
-        ModuleConfig updated = new ModuleConfig(enabled, ratio);
+        int mode = values.containsKey(ConfigContract.COLUMN_MODE)
+                ? values.getAsInteger(ConfigContract.COLUMN_MODE)
+                : current.mode;
+        ModuleConfig updated = new ModuleConfig(enabled, ratio, mode);
         FreeSizeLog.i("provider update callerUid=" + Binder.getCallingUid()
                 + " uri=" + uri
                 + " current=" + current

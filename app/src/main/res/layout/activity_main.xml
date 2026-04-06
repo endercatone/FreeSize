@@ -48,6 +48,34 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
+            android:text="@string/config_mode_label"
+            android:textAppearance="@android:style/TextAppearance.Material.Medium" />
+
+        <RadioGroup
+            android:id="@+id/mode_group"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/mode_crop"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/config_mode_crop" />
+
+            <RadioButton
+                android:id="@+id/mode_cutout"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="18dp"
+                android:text="@string/config_mode_cutout" />
+        </RadioGroup>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
             android:text="@string/config_ratio_label"
             android:textAppearance="@android:style/TextAppearance.Material.Medium" />
 
@@ -69,7 +97,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="@string/preview_hint"
+            android:text="@string/preview_hint_crop"
             android:textAppearance="@android:style/TextAppearance.Material.Small" />
 
         <Button

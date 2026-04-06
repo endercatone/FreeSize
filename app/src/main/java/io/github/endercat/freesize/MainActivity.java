@@ -10,6 +10,7 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.Button;
+import android.widget.RadioGroup;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -22,6 +23,7 @@ public final class MainActivity extends Activity {
 
     private View mGuideHost;
     private Switch mEnableSwitch;
+    private RadioGroup mModeGroup;
     private SeekBar mRatioSeekBar;
     private TextView mRatioValueView;
     private TextView mPreviewLabelView;
@@ -44,6 +46,7 @@ public final class MainActivity extends Activity {
 
         mGuideHost = findViewById(R.id.guide_host);
         mEnableSwitch = findViewById(R.id.enable_switch);
+        mModeGroup = findViewById(R.id.mode_group);
         mRatioSeekBar = findViewById(R.id.ratio_seekbar);
         mRatioValueView = findViewById(R.id.ratio_value);
         mPreviewLabelView = findViewById(R.id.preview_label);
@@ -64,6 +67,7 @@ public final class MainActivity extends Activity {
                 oldRight, oldBottom) -> updatePreview());
 
         mEnableSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> updatePreview());
+        mModeGroup.setOnCheckedChangeListener((group, checkedId) -> updatePreview());
         mRatioSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -84,6 +88,7 @@ public final class MainActivity extends Activity {
     private void bindConfig(ModuleConfig config) {
         FreeSizeLog.d("activity bindConfig " + config);
         mEnableSwitch.setChecked(config.enabled);
+        mModeGroup.check(config.isCutoutMode() ? R.id.mode_cutout : R.id.mode_crop);
         mRatioSeekBar.setProgress(Math.round(config.topRatio * 1000f));
         updatePreview();
     }
@@ -98,7 +103,12 @@ public final class MainActivity extends Activity {
     }
 
     private ModuleConfig readUiConfig() {
-        return new ModuleConfig(mEnableSwitch.isChecked(), mRatioSeekBar.getProgress() / 1000f);
+        return new ModuleConfig(
+                mEnableSwitch.isChecked(),
+                mRatioSeekBar.getProgress() / 1000f,
+                mModeGroup.getCheckedRadioButtonId() == R.id.mode_cutout
+                        ? ConfigContract.MODE_CUTOUT
+                        : ConfigContract.MODE_CROP);
     }
 
     private void updatePreview() {
@@ -121,8 +131,12 @@ public final class MainActivity extends Activity {
                 : getString(R.string.preview_ratio_disabled));
         mPreviewLabelView.setText(config.enabled
                 ? String.format(Locale.getDefault(), "%s  %.1f%% / %.1f%%",
-                        getString(R.string.preview_hint), hiddenPercent, visiblePercent)
-                : getString(R.string.preview_hint));
+                        getString(config.isCutoutMode()
+                                ? R.string.preview_hint_cutout
+                                : R.string.preview_hint_crop),
+                        hiddenPercent,
+                        visiblePercent)
+                : getString(R.string.preview_hint_crop));
 
         ViewGroup.LayoutParams topLayoutParams = mPreviewTopView.getLayoutParams();
         topLayoutParams.height = hiddenHeightPx;
@@ -142,12 +156,18 @@ public final class MainActivity extends Activity {
         badgeLayoutParams.gravity = Gravity.TOP | Gravity.START;
         mBoundaryBadgeView.setLayoutParams(badgeLayoutParams);
         mBoundaryBadgeView.setText(String.format(
-                Locale.getDefault(), getString(R.string.preview_boundary_badge), hiddenPercent));
+                Locale.getDefault(),
+                getString(config.isCutoutMode()
+                        ? R.string.preview_boundary_badge_cutout
+                        : R.string.preview_boundary_badge_crop),
+                hiddenPercent));
 
         int guideVisibility = config.enabled ? View.VISIBLE : View.INVISIBLE;
         mBoundaryLineView.setVisibility(guideVisibility);
         mBoundaryBadgeView.setVisibility(guideVisibility);
-        mPreviewTopView.setAlpha(config.enabled ? 0.92f : 0.18f);
+        mPreviewTopView.setBackgroundColor(config.isCutoutMode() ? 0xFFC6D7D4 : 0xD9000000);
+        mPreviewBottomView.setBackgroundColor(config.isCutoutMode() ? 0xFFE8E0CF : 0xFFE8E0CF);
+        mPreviewTopView.setAlpha(config.enabled ? (config.isCutoutMode() ? 0.96f : 0.92f) : 0.18f);
         mPreviewBottomView.setAlpha(config.enabled ? 1f : 0.88f);
 
         FreeSizeLog.d("activity updatePreview " + config

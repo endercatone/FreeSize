@@ -3,17 +3,20 @@
     <string name="app_name">FreeSize</string>
     <string name="xposed_description">Adjust logical display and input bounds for bottom-half rendering</string>
     <string name="config_title">FreeSize 区域调整</string>
-    <string name="config_summary">上方区域保持黑屏，底部区域作为新的逻辑屏幕。</string>
+    <string name="config_summary">支持裁屏模式与实验性假刘海模式。</string>
     <string name="config_enable">启用 FreeSize</string>
-    <string name="config_ratio_label">顶部黑区</string>
+    <string name="config_mode_label">模式</string>
+    <string name="config_mode_crop">裁屏</string>
+    <string name="config_mode_cutout">假刘海</string>
+    <string name="config_ratio_label">顶部保留区</string>
     <string name="config_apply">应用</string>
     <string name="config_saved">已应用</string>
     <string name="config_disabled">已关闭</string>
     <string name="preview_label">预览</string>
-    <string name="preview_hidden">黑区</string>
-    <string name="preview_visible">逻辑屏幕</string>
-    <string name="preview_hint">这条线就是逻辑屏幕起点</string>
+    <string name="preview_hint_crop">这条线就是逻辑屏幕起点</string>
+    <string name="preview_hint_cutout">这条线以上会被声明为避让区</string>
     <string name="preview_ratio_enabled">边界线位于屏幕顶部下方 %1$.1f%%</string>
     <string name="preview_ratio_disabled">当前未启用边界线</string>
-    <string name="preview_boundary_badge">边界 %1$.1f%%</string>
+    <string name="preview_boundary_badge_crop">裁屏 %1$.1f%%</string>
+    <string name="preview_boundary_badge_cutout">刘海 %1$.1f%%</string>
 </resources>

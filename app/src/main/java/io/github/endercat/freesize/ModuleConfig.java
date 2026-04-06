@@ -5,14 +5,19 @@ import android.content.ContentValues;
 public final class ModuleConfig {
     public final boolean enabled;
     public final float topRatio;
+    public final int mode;
 
-    public ModuleConfig(boolean enabled, float topRatio) {
+    public ModuleConfig(boolean enabled, float topRatio, int mode) {
         this.enabled = enabled;
         this.topRatio = clampRatio(topRatio);
+        this.mode = clampMode(mode);
     }
 
     public static ModuleConfig defaultConfig() {
-        return new ModuleConfig(ConfigContract.DEFAULT_ENABLED, ConfigContract.DEFAULT_TOP_RATIO);
+        return new ModuleConfig(
+                ConfigContract.DEFAULT_ENABLED,
+                ConfigContract.DEFAULT_TOP_RATIO,
+                ConfigContract.DEFAULT_MODE);
     }
 
     public static float clampRatio(float ratio) {
@@ -26,6 +31,21 @@ public final class ModuleConfig {
             return 0.9f;
         }
         return ratio;
+    }
+
+    public static int clampMode(int mode) {
+        if (mode != ConfigContract.MODE_CROP && mode != ConfigContract.MODE_CUTOUT) {
+            return ConfigContract.DEFAULT_MODE;
+        }
+        return mode;
+    }
+
+    public boolean isCropMode() {
+        return mode == ConfigContract.MODE_CROP;
+    }
+
+    public boolean isCutoutMode() {
+        return mode == ConfigContract.MODE_CUTOUT;
     }
 
     public int topInsetPx(int fullHeight) {
@@ -46,11 +66,15 @@ public final class ModuleConfig {
         ContentValues values = new ContentValues();
         values.put(ConfigContract.COLUMN_ENABLED, enabled ? 1 : 0);
         values.put(ConfigContract.COLUMN_TOP_RATIO, topRatio);
+        values.put(ConfigContract.COLUMN_MODE, mode);
         return values;
     }
 
     @Override
     public String toString() {
-        return "ModuleConfig{enabled=" + enabled + ", topRatio=" + topRatio + "}";
+        return "ModuleConfig{enabled=" + enabled
+                + ", topRatio=" + topRatio
+                + ", mode=" + mode
+                + "}";
     }
 }

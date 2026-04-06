@@ -14,7 +14,9 @@ public final class ModuleConfigStore {
                 ConfigContract.KEY_ENABLED, ConfigContract.DEFAULT_ENABLED);
         float ratio = preferences.getFloat(
                 ConfigContract.KEY_TOP_RATIO, ConfigContract.DEFAULT_TOP_RATIO);
-        ModuleConfig config = new ModuleConfig(enabled, ratio);
+        int mode = preferences.getInt(
+                ConfigContract.KEY_MODE, ConfigContract.DEFAULT_MODE);
+        ModuleConfig config = new ModuleConfig(enabled, ratio, mode);
         FreeSizeLog.d("readLocal package=" + context.getPackageName() + " config=" + config);
         return config;
     }
@@ -25,6 +27,7 @@ public final class ModuleConfigStore {
         preferences.edit()
                 .putBoolean(ConfigContract.KEY_ENABLED, config.enabled)
                 .putFloat(ConfigContract.KEY_TOP_RATIO, config.topRatio)
+                .putInt(ConfigContract.KEY_MODE, config.mode)
                 .apply();
         FreeSizeLog.i("writeLocal package=" + context.getPackageName() + " config=" + config);
     }

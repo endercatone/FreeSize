@@ -19,10 +19,13 @@ public final class ModuleConfigResolver {
             }
             int enabledIndex = cursor.getColumnIndex(ConfigContract.COLUMN_ENABLED);
             int ratioIndex = cursor.getColumnIndex(ConfigContract.COLUMN_TOP_RATIO);
+            int modeIndex = cursor.getColumnIndex(ConfigContract.COLUMN_MODE);
             boolean enabled = enabledIndex >= 0 && cursor.getInt(enabledIndex) != 0;
             float ratio = ratioIndex >= 0
                     ? cursor.getFloat(ratioIndex) : ConfigContract.DEFAULT_TOP_RATIO;
-            ModuleConfig config = new ModuleConfig(enabled, ratio);
+            int mode = modeIndex >= 0
+                    ? cursor.getInt(modeIndex) : ConfigContract.DEFAULT_MODE;
+            ModuleConfig config = new ModuleConfig(enabled, ratio, mode);
             FreeSizeLog.i("resolver query package=" + context.getPackageName()
                     + " uri=" + ConfigContract.CONTENT_URI
                     + " config=" + config);
