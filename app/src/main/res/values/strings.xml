@@ -12,6 +12,22 @@
     <string name="config_apply">应用</string>
     <string name="config_saved">已应用</string>
     <string name="config_disabled">已关闭</string>
+    <string name="config_app_rules_title">应用规则</string>
+    <string name="config_app_rules_summary">按前台应用包名切换模式，通知栏等覆盖层不会触发。</string>
+    <string name="config_add_rule">新增规则</string>
+    <string name="config_edit_rule">编辑规则</string>
+    <string name="config_delete_rule">删除</string>
+    <string name="config_rule_empty">还没有应用规则</string>
+    <string name="config_rule_package_label">包名</string>
+    <string name="config_rule_package_hint">例如 com.example.app</string>
+    <string name="config_rule_save">保存</string>
+    <string name="config_rule_cancel">取消</string>
+    <string name="config_rule_saved">规则已保存</string>
+    <string name="config_rule_deleted">规则已删除</string>
+    <string name="config_rule_invalid_package">包名不能为空</string>
+    <string name="config_rule_state_enabled">启用</string>
+    <string name="config_rule_state_disabled">关闭</string>
+    <string name="config_rule_summary">%1$s | %2$s | 顶部 %3$.1f%%</string>
     <string name="preview_label">预览</string>
     <string name="preview_hint_crop">这条线就是逻辑屏幕起点</string>
     <string name="preview_hint_cutout">这条线以上会被声明为避让区</string>
@@ -19,4 +35,5 @@
     <string name="preview_ratio_disabled">当前未启用边界线</string>
     <string name="preview_boundary_badge_crop">裁屏 %1$.1f%%</string>
     <string name="preview_boundary_badge_cutout">刘海 %1$.1f%%</string>
+    <string name="config_ratio_value">%1$.1f%%</string>
 </resources>

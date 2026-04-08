@@ -285,8 +285,8 @@ public final class FreeSizeSystemUi {
         }
         sObserverRegistered = true;
         context.getContentResolver().registerContentObserver(
-                ConfigContract.CONTENT_URI,
-                false,
+                ConfigContract.BASE_URI,
+                true,
                 new ContentObserver(new Handler(Looper.getMainLooper())) {
                     @Override
                     public void onChange(boolean selfChange) {

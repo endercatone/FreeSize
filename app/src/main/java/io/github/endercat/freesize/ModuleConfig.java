@@ -2,6 +2,8 @@ package io.github.endercat.freesize;
 
 import android.content.ContentValues;
 
+import java.util.Objects;
+
 public final class ModuleConfig {
     public final boolean enabled;
     public final float topRatio;
@@ -68,6 +70,24 @@ public final class ModuleConfig {
         values.put(ConfigContract.COLUMN_TOP_RATIO, topRatio);
         values.put(ConfigContract.COLUMN_MODE, mode);
         return values;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof ModuleConfig config)) {
+            return false;
+        }
+        return enabled == config.enabled
+                && Float.compare(topRatio, config.topRatio) == 0
+                && mode == config.mode;
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(enabled, topRatio, mode);
     }
 
     @Override

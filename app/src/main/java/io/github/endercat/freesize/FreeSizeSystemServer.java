@@ -23,6 +23,8 @@ import android.view.WindowManager;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -35,7 +37,10 @@ public final class FreeSizeSystemServer {
     private static final int TYPE_STATUS_BAR_SUB_PANEL = 2017;
     private static final int TYPE_NOTIFICATION_SHADE = 2040;
     private static final int TYPE_STATUS_BAR_ADDITIONAL = 2041;
+    private static volatile ModuleConfig sGlobalConfig = ModuleConfig.defaultConfig();
     private static volatile ModuleConfig sConfig = ModuleConfig.defaultConfig();
+    private static volatile List<AppRule> sAppRules = Collections.emptyList();
+    private static volatile String sActivePackageName = "";
     private static volatile Object sWindowManagerService;
     private static volatile boolean sInstalled;
     private static volatile boolean sObserverRegistered;
@@ -67,6 +72,11 @@ public final class FreeSizeSystemServer {
             FreeSizeLog.e("hookDisplayContent failed", throwable);
         }
         try {
+            hookActivityTaskManagerService(classLoader);
+        } catch (Throwable throwable) {
+            FreeSizeLog.e("hookActivityTaskManagerService failed", throwable);
+        }
+        try {
             hookWindowState(classLoader);
         } catch (Throwable throwable) {
             FreeSizeLog.e("hookWindowState failed", throwable);
@@ -95,11 +105,111 @@ public final class FreeSizeSystemServer {
                             + " service=" + param.thisObject.getClass().getName());
                     registerStartupReceiver(context);
                     registerConfigObserver(context);
+                    syncConfigAndActiveState(context, "window_manager_service_created");
                 } catch (Throwable throwable) {
                     FreeSizeLog.e("WindowManagerService constructor hook failed", throwable);
                 }
             }
         });
+    }
+
+    private static void hookActivityTaskManagerService(ClassLoader classLoader) {
+        boolean hooked = false;
+        hooked |= hookResumedActivityMethods(classLoader);
+        hooked |= hookDisplayFocusedApp(classLoader);
+        hooked |= hookActivityRecordResume(classLoader);
+        if (!hooked) {
+            FreeSizeLog.w("missing foreground activity tracking hooks");
+        }
+    }
+
+    private static boolean hookResumedActivityMethods(ClassLoader classLoader) {
+        Class<?> activityTaskManagerServiceClass = XposedHelpers.findClass(
+                "com.android.server.wm.ActivityTaskManagerService", classLoader);
+        boolean hooked = false;
+        for (Method method : activityTaskManagerServiceClass.getDeclaredMethods()) {
+            if (!"setResumedActivityUncheckLocked".equals(method.getName())) {
+                continue;
+            }
+            Class<?>[] parameterTypes = method.getParameterTypes();
+            if (parameterTypes.length < 1) {
+                continue;
+            }
+            method.setAccessible(true);
+            XposedBridge.hookMethod(method, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        Object activityRecord = param.args.length > 0 ? param.args[0] : null;
+                        String reason = param.args.length > 1 ? String.valueOf(param.args[1]) : "unknown";
+                        handleTopActivityChanged(activityRecord, "atms:" + reason);
+                    } catch (Throwable throwable) {
+                        FreeSizeLog.e("setResumedActivityUncheckLocked hook failed", throwable);
+                    }
+                }
+            });
+            hooked = true;
+            FreeSizeLog.i("hooked " + describeMethod(method));
+        }
+        if (!hooked) {
+            FreeSizeLog.w("missing ActivityTaskManagerService.setResumedActivityUncheckLocked");
+        }
+        return hooked;
+    }
+
+    private static boolean hookDisplayFocusedApp(ClassLoader classLoader) {
+        Class<?> displayContentClass = XposedHelpers.findClass(
+                "com.android.server.wm.DisplayContent", classLoader);
+        boolean hooked = false;
+        for (Method method : displayContentClass.getDeclaredMethods()) {
+            if (!"setFocusedApp".equals(method.getName())) {
+                continue;
+            }
+            if (method.getParameterTypes().length < 1) {
+                continue;
+            }
+            method.setAccessible(true);
+            XposedBridge.hookMethod(method, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        if (!isDefaultDisplay(param.thisObject)) {
+                            return;
+                        }
+                        Object activityRecord = param.args.length > 0 ? param.args[0] : null;
+                        handleTopActivityChanged(activityRecord, "display_focus");
+                    } catch (Throwable throwable) {
+                        FreeSizeLog.e("setFocusedApp hook failed", throwable);
+                    }
+                }
+            });
+            hooked = true;
+            FreeSizeLog.i("hooked " + describeMethod(method));
+        }
+        return hooked;
+    }
+
+    private static boolean hookActivityRecordResume(ClassLoader classLoader) {
+        Class<?> activityRecordClass = XposedHelpers.findClass(
+                "com.android.server.wm.ActivityRecord", classLoader);
+        Method method = findDeclaredMethod(activityRecordClass, "completeResumeLocked", 0);
+        if (method == null) {
+            FreeSizeLog.w("missing ActivityRecord.completeResumeLocked");
+            return false;
+        }
+        method.setAccessible(true);
+        XposedBridge.hookMethod(method, new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    handleTopActivityChanged(param.thisObject, "activity_complete_resume");
+                } catch (Throwable throwable) {
+                    FreeSizeLog.e("completeResumeLocked hook failed", throwable);
+                }
+            }
+        });
+        FreeSizeLog.i("hooked " + describeMethod(method));
+        return true;
     }
 
     private static void hookWindowState(ClassLoader classLoader) {
@@ -1270,24 +1380,23 @@ public final class FreeSizeSystemServer {
         sObserverRegistered = true;
         Handler handler = new Handler(Looper.getMainLooper());
         context.getContentResolver().registerContentObserver(
-                ConfigContract.CONTENT_URI,
-                false,
+                ConfigContract.BASE_URI,
+                true,
                 new ContentObserver(handler) {
                     @Override
                     public void onChange(boolean selfChange) {
-                        onChange(selfChange, ConfigContract.CONTENT_URI);
+                        onChange(selfChange, ConfigContract.BASE_URI);
                     }
 
                     @Override
                     public void onChange(boolean selfChange, android.net.Uri uri) {
                         FreeSizeLog.i("config observer onChange selfChange=" + selfChange
                                 + " uri=" + uri);
-                        reloadConfig(context);
-                        reconfigureDefaultDisplay();
+                        syncConfigAndActiveState(context, "observer:" + uri);
                     }
                 });
         FreeSizeLog.i("registerConfigObserver package=" + context.getPackageName()
-                + " uri=" + ConfigContract.CONTENT_URI);
+                + " uri=" + ConfigContract.BASE_URI);
     }
 
     private static void registerStartupReceiver(Context context) {
@@ -1307,8 +1416,7 @@ public final class FreeSizeSystemServer {
                         String action = intent != null ? intent.getAction() : null;
                         FreeSizeLog.i("startup receiver action=" + action
                                 + " package=" + receiverContext.getPackageName());
-                        reloadConfig(receiverContext);
-                        reconfigureDefaultDisplay();
+                        syncConfigAndActiveState(receiverContext, "broadcast:" + action);
                     }
                 },
                 filter,
@@ -1321,15 +1429,215 @@ public final class FreeSizeSystemServer {
     private static void reloadConfig(Context context) {
         long token = Binder.clearCallingIdentity();
         try {
-            sConfig = ModuleConfigResolver.query(context);
+            sGlobalConfig = ModuleConfigResolver.query(context);
+            sAppRules = ModuleConfigResolver.queryAppRules(context);
             FreeSizeLog.i("reloadConfig package=" + context.getPackageName()
-                    + " config=" + sConfig);
+                    + " globalConfig=" + sGlobalConfig
+                    + " appRuleCount=" + sAppRules.size());
         } catch (Throwable throwable) {
             sConfig = ModuleConfig.defaultConfig();
+            sActivePackageName = "";
+            sGlobalConfig = ModuleConfig.defaultConfig();
+            sAppRules = Collections.emptyList();
+            sLastAppliedEnabled = ConfigContract.DEFAULT_ENABLED;
             FreeSizeLog.e("reloadConfig failed package=" + context.getPackageName()
-                    + " fallback=" + sConfig, throwable);
+                    + " fallback=" + sGlobalConfig, throwable);
         } finally {
             Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    private static void syncConfigAndActiveState(Context context, String reason) {
+        reloadConfig(context);
+        boolean configChanged = refreshActiveConfigForTopActivity(context, reason);
+        if (configChanged) {
+            reconfigureDefaultDisplay();
+        }
+    }
+
+    private static void handleTopActivityChanged(Object activityRecord, String reason) {
+        Context context = getSystemContext();
+        if (context == null) {
+            FreeSizeLog.w("handleTopActivityChanged skipped reason=" + reason + " context=null");
+            return;
+        }
+        if (shouldIgnoreModeSwitchForActivity(activityRecord)) {
+            FreeSizeLog.i("handleTopActivityChanged ignore reason=" + reason
+                    + " activity=" + describeActivityRecord(activityRecord));
+            return;
+        }
+        String normalizedPackageName = readActivityRecordPackageName(activityRecord);
+        if (normalizedPackageName.isEmpty()) {
+            normalizedPackageName = resolveTopActivityPackageName();
+        }
+        if (applyActiveConfigForPackage(context, normalizedPackageName, "resumed:" + reason)) {
+            reconfigureDefaultDisplay();
+        }
+    }
+
+    private static boolean refreshActiveConfigForTopActivity(Context context, String reason) {
+        Object topActivityRecord = resolveTopActivityRecord();
+        if (shouldIgnoreModeSwitchForActivity(topActivityRecord)) {
+            if (sActivePackageName.isEmpty()) {
+                return applyActiveConfigForPackage(context, "", "refresh_global:" + reason);
+            }
+            FreeSizeLog.i("refreshActiveConfigForTopActivity ignore reason=" + reason
+                    + " activity=" + describeActivityRecord(topActivityRecord));
+            return false;
+        }
+        String packageName = readActivityRecordPackageName(topActivityRecord);
+        if (packageName.isEmpty()) {
+            packageName = resolveTopActivityPackageName();
+        }
+        return applyActiveConfigForPackage(context, packageName, "refresh:" + reason);
+    }
+
+    private static boolean applyActiveConfigForPackage(
+            Context context, String packageName, String reason) {
+        String normalizedPackageName = packageName != null ? packageName.trim() : "";
+        ModuleConfig previousConfig = sConfig;
+        String previousPackageName = sActivePackageName;
+        ModuleConfig resolvedConfig = resolveConfigForPackage(normalizedPackageName);
+        boolean packageChanged = !Objects.equals(previousPackageName, normalizedPackageName);
+        boolean configChanged = !Objects.equals(previousConfig, resolvedConfig);
+        if (!packageChanged && !configChanged) {
+            return false;
+        }
+        sActivePackageName = normalizedPackageName;
+        sConfig = resolvedConfig;
+        FreeSizeLog.i("applyActiveConfigForPackage reason=" + reason
+                + " package=" + previousPackageName + "->" + normalizedPackageName
+                + " config=" + previousConfig + "->" + resolvedConfig
+                + " packageChanged=" + packageChanged
+                + " configChanged=" + configChanged);
+        return configChanged;
+    }
+
+    private static ModuleConfig resolveConfigForPackage(String packageName) {
+        for (AppRule appRule : sAppRules) {
+            if (appRule.packageName.equals(packageName)) {
+                return appRule.config;
+            }
+        }
+        return sGlobalConfig;
+    }
+
+    private static String resolveTopActivityPackageName() {
+        return readActivityRecordPackageName(resolveTopActivityRecord());
+    }
+
+    private static Object resolveTopActivityRecord() {
+        Object windowManagerService = sWindowManagerService;
+        if (windowManagerService == null) {
+            return null;
+        }
+        try {
+            Object globalLock = XposedHelpers.getObjectField(windowManagerService, "mGlobalLock");
+            synchronized (globalLock) {
+                Object atmService = XposedHelpers.getObjectField(windowManagerService, "mAtmService");
+                Object rootWindowContainer = XposedHelpers.getObjectField(
+                        atmService, "mRootWindowContainer");
+                Object topResumedActivity = XposedHelpers.callMethod(
+                        rootWindowContainer, "getTopResumedActivity");
+                if (topResumedActivity == null) {
+                    topResumedActivity = XposedHelpers.callMethod(
+                            rootWindowContainer, "topRunningActivity");
+                }
+                return topResumedActivity;
+            }
+        } catch (Throwable throwable) {
+            FreeSizeLog.e("resolveTopActivityRecord failed", throwable);
+            return null;
+        }
+    }
+
+    private static String readActivityRecordPackageName(Object activityRecord) {
+        if (activityRecord == null) {
+            return "";
+        }
+        try {
+            Object value = XposedHelpers.getObjectField(activityRecord, "packageName");
+            if (value != null) {
+                String packageName = String.valueOf(value).trim();
+                if (!packageName.isEmpty()) {
+                    return packageName;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object info = XposedHelpers.getObjectField(activityRecord, "info");
+            if (info != null) {
+                Object applicationInfo = XposedHelpers.getObjectField(info, "applicationInfo");
+                if (applicationInfo != null) {
+                    Object packageName = XposedHelpers.getObjectField(applicationInfo, "packageName");
+                    if (packageName != null && !String.valueOf(packageName).trim().isEmpty()) {
+                        return String.valueOf(packageName).trim();
+                    }
+                }
+                Object packageName = XposedHelpers.getObjectField(info, "packageName");
+                if (packageName != null && !String.valueOf(packageName).trim().isEmpty()) {
+                    return String.valueOf(packageName).trim();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object activityComponent = XposedHelpers.getObjectField(activityRecord, "mActivityComponent");
+            if (activityComponent != null) {
+                Object packageName = XposedHelpers.callMethod(activityComponent, "getPackageName");
+                if (packageName != null && !String.valueOf(packageName).trim().isEmpty()) {
+                    return String.valueOf(packageName).trim();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object packageName = XposedHelpers.callMethod(activityRecord, "getPackageName");
+            if (packageName != null && !String.valueOf(packageName).trim().isEmpty()) {
+                return String.valueOf(packageName).trim();
+            }
+        } catch (Throwable ignored) {
+        }
+        FreeSizeLog.w("readActivityRecordPackageName empty activityRecord="
+                + activityRecord.getClass().getName());
+        return "";
+    }
+
+    private static boolean shouldIgnoreModeSwitchForActivity(Object activityRecord) {
+        if (activityRecord == null) {
+            return false;
+        }
+        return isActivityTypeRecents(activityRecord) || isActivityTypeHome(activityRecord);
+    }
+
+    private static String describeActivityRecord(Object activityRecord) {
+        if (activityRecord == null) {
+            return "null";
+        }
+        String packageName = readActivityRecordPackageName(activityRecord);
+        boolean isHome = isActivityTypeHome(activityRecord);
+        boolean isRecents = isActivityTypeRecents(activityRecord);
+        return "{class=" + activityRecord.getClass().getName()
+                + ", package=" + packageName
+                + ", home=" + isHome
+                + ", recents=" + isRecents
+                + "}";
+    }
+
+    private static boolean isActivityTypeHome(Object activityRecord) {
+        try {
+            return (boolean) XposedHelpers.callMethod(activityRecord, "isActivityTypeHome");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isActivityTypeRecents(Object activityRecord) {
+        try {
+            return (boolean) XposedHelpers.callMethod(activityRecord, "isActivityTypeRecents");
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
