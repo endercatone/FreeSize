@@ -33,6 +33,8 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 public final class FreeSizeSystemServer {
+    private static final long TOP_ACTIVITY_REFRESH_DELAY_MS = 300L;
+    private static final int MAX_DELAYED_TOP_ACTIVITY_REFRESH_ATTEMPTS = 6;
     private static final int TYPE_STATUS_BAR_PANEL = 2014;
     private static final int TYPE_STATUS_BAR_SUB_PANEL = 2017;
     private static final int TYPE_NOTIFICATION_SHADE = 2040;
@@ -49,6 +51,7 @@ public final class FreeSizeSystemServer {
     private static final AtomicInteger sComputeConfigCallCount = new AtomicInteger();
     private static final AtomicInteger sProjectionCallCount = new AtomicInteger();
     private static final AtomicInteger sCutoutCalcCallCount = new AtomicInteger();
+    private static final AtomicInteger sTopActivityRefreshGeneration = new AtomicInteger();
     private static volatile boolean sLastAppliedEnabled = ConfigContract.DEFAULT_ENABLED;
 
     private FreeSizeSystemServer() {
@@ -1464,6 +1467,7 @@ public final class FreeSizeSystemServer {
         if (shouldIgnoreModeSwitchForActivity(activityRecord)) {
             FreeSizeLog.i("handleTopActivityChanged ignore reason=" + reason
                     + " activity=" + describeActivityRecord(activityRecord));
+            scheduleDelayedTopActivityRefresh(context, reason);
             return;
         }
         String normalizedPackageName = readActivityRecordPackageName(activityRecord);
@@ -1490,6 +1494,45 @@ public final class FreeSizeSystemServer {
             packageName = resolveTopActivityPackageName();
         }
         return applyActiveConfigForPackage(context, packageName, "refresh:" + reason);
+    }
+
+    private static void scheduleDelayedTopActivityRefresh(Context context, String reason) {
+        if (context == null) {
+            return;
+        }
+        int generation = sTopActivityRefreshGeneration.incrementAndGet();
+        FreeSizeLog.i("scheduleDelayedTopActivityRefresh reason=" + reason
+                + " generation=" + generation
+                + " delayMs=" + TOP_ACTIVITY_REFRESH_DELAY_MS);
+        postDelayedTopActivityRefresh(context, reason, generation, 1);
+    }
+
+    private static void postDelayedTopActivityRefresh(
+            Context context, String reason, int generation, int attempt) {
+        Handler handler = new Handler(Looper.getMainLooper());
+        handler.postDelayed(() -> {
+            if (generation != sTopActivityRefreshGeneration.get()) {
+                return;
+            }
+            Object topActivityRecord = resolveTopActivityRecord();
+            if (shouldIgnoreModeSwitchForActivity(topActivityRecord)) {
+                FreeSizeLog.i("delayedTopActivityRefresh ignore reason=" + reason
+                        + " attempt=" + attempt
+                        + " activity=" + describeActivityRecord(topActivityRecord));
+                if (attempt < MAX_DELAYED_TOP_ACTIVITY_REFRESH_ATTEMPTS) {
+                    postDelayedTopActivityRefresh(context, reason, generation, attempt + 1);
+                }
+                return;
+            }
+            String packageName = readActivityRecordPackageName(topActivityRecord);
+            if (packageName.isEmpty()) {
+                packageName = resolveTopActivityPackageName();
+            }
+            if (applyActiveConfigForPackage(
+                    context, packageName, "delayed:" + reason + "#" + attempt)) {
+                reconfigureDefaultDisplay();
+            }
+        }, TOP_ACTIVITY_REFRESH_DELAY_MS);
     }
 
     private static boolean applyActiveConfigForPackage(
@@ -1608,7 +1651,7 @@ public final class FreeSizeSystemServer {
         if (activityRecord == null) {
             return false;
         }
-        return isActivityTypeRecents(activityRecord) || isActivityTypeHome(activityRecord);
+        return isOverviewRecentsActivity(activityRecord);
     }
 
     private static String describeActivityRecord(Object activityRecord) {
@@ -1618,10 +1661,152 @@ public final class FreeSizeSystemServer {
         String packageName = readActivityRecordPackageName(activityRecord);
         boolean isHome = isActivityTypeHome(activityRecord);
         boolean isRecents = isActivityTypeRecents(activityRecord);
+        boolean isOverview = isOverviewRecentsActivity(activityRecord);
         return "{class=" + activityRecord.getClass().getName()
                 + ", package=" + packageName
+                + ", overview=" + isOverview
                 + ", home=" + isHome
                 + ", recents=" + isRecents
+                + "}";
+    }
+
+    private static boolean isOverviewRecentsActivity(Object activityRecord) {
+        if (activityRecord == null) {
+            return false;
+        }
+        if (isActivityTypeRecents(activityRecord)) {
+            return true;
+        }
+        if (!isActivityTypeHome(activityRecord)) {
+            return false;
+        }
+        String packageName = readActivityRecordPackageName(activityRecord);
+        if (packageName.isEmpty()) {
+            return false;
+        }
+        String recentsPackageName = readRecentsComponentPackageName(activityRecord);
+        if (recentsPackageName.isEmpty() || !packageName.equals(recentsPackageName)) {
+            return false;
+        }
+        if (!isRecentsComponentHomeActivity(activityRecord)) {
+            return false;
+        }
+        boolean hasVisibleTask = hasVisibleNonHomeTaskOnDefaultDisplay(activityRecord);
+        if (hasVisibleTask) {
+            FreeSizeLog.i("detected overview home activity=" + describeActivityRecordShallow(activityRecord));
+        }
+        return hasVisibleTask;
+    }
+
+    private static boolean isRecentsComponentHomeActivity(Object activityRecord) {
+        Object atmService = resolveAtmService(activityRecord);
+        if (atmService == null) {
+            return false;
+        }
+        try {
+            Object recentTasks = XposedHelpers.callMethod(atmService, "getRecentTasks");
+            int userId = XposedHelpers.getIntField(activityRecord, "mUserId");
+            return (boolean) XposedHelpers.callMethod(
+                    recentTasks, "isRecentsComponentHomeActivity", userId);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String readRecentsComponentPackageName(Object activityRecord) {
+        Object atmService = resolveAtmService(activityRecord);
+        if (atmService == null) {
+            return "";
+        }
+        try {
+            Object recentTasks = XposedHelpers.callMethod(atmService, "getRecentTasks");
+            Object recentsComponent = XposedHelpers.callMethod(recentTasks, "getRecentsComponent");
+            if (recentsComponent == null) {
+                return "";
+            }
+            Object packageName = XposedHelpers.callMethod(recentsComponent, "getPackageName");
+            return packageName != null ? String.valueOf(packageName).trim() : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static Object resolveAtmService(Object activityRecord) {
+        try {
+            Object atmService = XposedHelpers.getObjectField(activityRecord, "mAtmService");
+            if (atmService != null) {
+                return atmService;
+            }
+        } catch (Throwable ignored) {
+        }
+        Object windowManagerService = sWindowManagerService;
+        if (windowManagerService == null) {
+            return null;
+        }
+        try {
+            return XposedHelpers.getObjectField(windowManagerService, "mAtmService");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean hasVisibleNonHomeTaskOnDefaultDisplay(Object activityRecord) {
+        try {
+            Object displayContent = XposedHelpers.callMethod(activityRecord, "getDisplayContent");
+            if (displayContent == null || !isDefaultDisplay(displayContent)) {
+                return false;
+            }
+            Object taskDisplayArea = XposedHelpers.callMethod(displayContent, "getDefaultTaskDisplayArea");
+            if (taskDisplayArea == null) {
+                return false;
+            }
+            int childCount = (int) XposedHelpers.callMethod(taskDisplayArea, "getChildCount");
+            for (int i = childCount - 1; i >= 0; i--) {
+                Object child = XposedHelpers.callMethod(taskDisplayArea, "getChildAt", i);
+                Object task = child;
+                try {
+                    Object asTask = XposedHelpers.callMethod(child, "asTask");
+                    if (asTask != null) {
+                        task = asTask;
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (task == null || isFloatingTask(task)) {
+                    continue;
+                }
+                Object visibleActivity = XposedHelpers.callMethod(task, "getTopRealVisibleActivity");
+                if (visibleActivity == null || visibleActivity == activityRecord) {
+                    continue;
+                }
+                if (isActivityTypeHome(visibleActivity) || isActivityTypeRecents(visibleActivity)) {
+                    continue;
+                }
+                return true;
+            }
+        } catch (Throwable throwable) {
+            FreeSizeLog.e("hasVisibleNonHomeTaskOnDefaultDisplay failed", throwable);
+        }
+        return false;
+    }
+
+    private static boolean isFloatingTask(Object task) {
+        try {
+            Object windowConfiguration = XposedHelpers.callMethod(task, "getWindowConfiguration");
+            return windowConfiguration != null
+                    && (boolean) XposedHelpers.callMethod(windowConfiguration, "tasksAreFloating");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String describeActivityRecordShallow(Object activityRecord) {
+        if (activityRecord == null) {
+            return "null";
+        }
+        return "{class=" + activityRecord.getClass().getName()
+                + ", package=" + readActivityRecordPackageName(activityRecord)
+                + ", home=" + isActivityTypeHome(activityRecord)
+                + ", recents=" + isActivityTypeRecents(activityRecord)
                 + "}";
     }
 

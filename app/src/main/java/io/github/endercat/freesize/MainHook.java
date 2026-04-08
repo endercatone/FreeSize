@@ -35,6 +35,7 @@ public final class MainHook implements IXposedHookLoadPackage, IXposedHookZygote
                 FreeSizeLog.e("systemui install failed", throwable);
                 throw throwable;
             }
+            return;
         }
     }
 }
