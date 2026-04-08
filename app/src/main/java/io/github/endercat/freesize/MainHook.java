@@ -13,17 +13,28 @@ public final class MainHook implements IXposedHookLoadPackage, IXposedHookZygote
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!"android".equals(lpparam.packageName)) {
+        if ("android".equals(lpparam.packageName)) {
+            FreeSizeLog.i("handleLoadPackage package=" + lpparam.packageName
+                    + " process=" + lpparam.processName
+                    + " classLoader=" + lpparam.classLoader);
+            try {
+                FreeSizeSystemServer.install(lpparam.classLoader);
+            } catch (Throwable throwable) {
+                FreeSizeLog.e("system_server install failed", throwable);
+                throw throwable;
+            }
             return;
         }
-        FreeSizeLog.i("handleLoadPackage package=" + lpparam.packageName
-                + " process=" + lpparam.processName
-                + " classLoader=" + lpparam.classLoader);
-        try {
-            FreeSizeSystemServer.install(lpparam.classLoader);
-        } catch (Throwable throwable) {
-            FreeSizeLog.e("system_server install failed", throwable);
-            throw throwable;
+        if ("com.android.systemui".equals(lpparam.packageName)) {
+            FreeSizeLog.i("handleLoadPackage package=" + lpparam.packageName
+                    + " process=" + lpparam.processName
+                    + " classLoader=" + lpparam.classLoader);
+            try {
+                FreeSizeSystemUi.install(lpparam.classLoader);
+            } catch (Throwable throwable) {
+                FreeSizeLog.e("systemui install failed", throwable);
+                throw throwable;
+            }
         }
     }
 }

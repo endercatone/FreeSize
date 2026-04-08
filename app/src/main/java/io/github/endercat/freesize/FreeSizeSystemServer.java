@@ -44,10 +44,6 @@ public final class FreeSizeSystemServer {
     private static final AtomicInteger sComputeConfigCallCount = new AtomicInteger();
     private static final AtomicInteger sProjectionCallCount = new AtomicInteger();
     private static final AtomicInteger sCutoutCalcCallCount = new AtomicInteger();
-    private static final AtomicInteger sInsetsStateCallCount = new AtomicInteger();
-    private static final AtomicInteger sLayoutWindowCallCount = new AtomicInteger();
-    private static final AtomicInteger sUpdateInsetsSourceCallCount = new AtomicInteger();
-    private static final AtomicInteger sSetFramesCallCount = new AtomicInteger();
     private static volatile boolean sLastAppliedEnabled = ConfigContract.DEFAULT_ENABLED;
 
     private FreeSizeSystemServer() {
@@ -69,11 +65,6 @@ public final class FreeSizeSystemServer {
             hookDisplayContent(classLoader);
         } catch (Throwable throwable) {
             FreeSizeLog.e("hookDisplayContent failed", throwable);
-        }
-        try {
-            hookDisplayPolicy(classLoader);
-        } catch (Throwable throwable) {
-            FreeSizeLog.e("hookDisplayPolicy failed", throwable);
         }
         try {
             hookWindowState(classLoader);
@@ -124,7 +115,6 @@ public final class FreeSizeSystemServer {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     try {
-                        int count = sInsetsStateCallCount.incrementAndGet();
                         ModuleConfig config = sConfig;
                         if (!config.enabled || !config.isCutoutMode()) {
                             return;
@@ -140,11 +130,6 @@ public final class FreeSizeSystemServer {
                         if (clonedInsetsState == null) {
                             return;
                         }
-                        if (shouldLogWindowStateCall(count, param.thisObject)) {
-                            FreeSizeLog.i("getInsetsState#" + count
-                                    + " before window=" + describeWindowState(param.thisObject)
-                                    + " insets=" + describeInsetsState(insetsState));
-                        }
                         adjustExcludedWindowInsetsState(param.thisObject, clonedInsetsState);
                         if (!shouldAdjustExcludedWindow(param.thisObject)) {
                             param.setResult(clonedInsetsState);
@@ -155,11 +140,6 @@ public final class FreeSizeSystemServer {
                                 "setDisplayCutout",
                                 new DisplayCutout.Builder().build());
                         param.setResult(clonedInsetsState);
-                        if (shouldLogWindowStateCall(count, param.thisObject)) {
-                            FreeSizeLog.i("getInsetsState#" + count
-                                    + " after window=" + describeWindowState(param.thisObject)
-                                    + " insets=" + describeInsetsState(clonedInsetsState));
-                        }
                     } catch (Throwable throwable) {
                         FreeSizeLog.e("getInsetsState hook failed", throwable);
                     }
@@ -176,80 +156,6 @@ public final class FreeSizeSystemServer {
         hookTouchableRegionMethod(windowStateClass, "getEffectiveTouchableRegion", false);
         hookTouchableRegionMethod(windowStateClass, "getSurfaceTouchableRegion", true);
         hookSetFramesMethod(windowStateClass);
-    }
-
-    private static void hookDisplayPolicy(ClassLoader classLoader) {
-        Class<?> displayPolicyClass = XposedHelpers.findClass(
-                "com.android.server.wm.DisplayPolicy", classLoader);
-        logDeclaredMethods(displayPolicyClass, "layoutWindowLw");
-        logDeclaredMethods(displayPolicyClass, "updateInsetsSourceFramesExceptIme");
-
-        Method layoutWindowMethod = findDeclaredMethod(displayPolicyClass, "layoutWindowLw", 3);
-        if (layoutWindowMethod != null) {
-            layoutWindowMethod.setAccessible(true);
-            XposedBridge.hookMethod(layoutWindowMethod, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    try {
-                        ModuleConfig config = sConfig;
-                        if (!config.enabled || !config.isCutoutMode()) {
-                            return;
-                        }
-                        Object windowState = param.args[0];
-                        int count = sLayoutWindowCallCount.incrementAndGet();
-                        if (!shouldLogWindowStateCall(count, windowState)) {
-                            return;
-                        }
-                        FreeSizeLog.i("layoutWindowLw#" + count
-                                + " window=" + describeWindowState(windowState)
-                                + " frames=" + describeWindowFrames(windowState)
-                                + " displayFrames=" + describeDisplayFrames(param.args[2]));
-                    } catch (Throwable throwable) {
-                        FreeSizeLog.e("layoutWindowLw hook failed", throwable);
-                    }
-                }
-            });
-            FreeSizeLog.i("hooked " + describeMethod(layoutWindowMethod));
-        } else {
-            FreeSizeLog.w("missing DisplayPolicy.layoutWindowLw");
-        }
-
-        Method updateInsetsMethod = findDeclaredMethod(
-                displayPolicyClass, "updateInsetsSourceFramesExceptIme", 1);
-        if (updateInsetsMethod != null) {
-            updateInsetsMethod.setAccessible(true);
-            XposedBridge.hookMethod(updateInsetsMethod, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    try {
-                        ModuleConfig config = sConfig;
-                        if (!config.enabled || !config.isCutoutMode()) {
-                            return;
-                        }
-                        Object displayContent = XposedHelpers.getObjectField(param.thisObject, "mDisplayContent");
-                        if (!isDefaultDisplay(displayContent)) {
-                            return;
-                        }
-                        int count = sUpdateInsetsSourceCallCount.incrementAndGet();
-                        if (!shouldLogCall(count)) {
-                            return;
-                        }
-                        Object statusBar = XposedHelpers.getObjectField(param.thisObject, "mStatusBar");
-                        Object notificationShade = XposedHelpers.getObjectField(
-                                param.thisObject, "mNotificationShade");
-                        FreeSizeLog.i("updateInsetsSourceFramesExceptIme#" + count
-                                + " statusBar=" + describeOptionalWindow(statusBar)
-                                + " notificationShade=" + describeOptionalWindow(notificationShade)
-                                + " displayFrames=" + describeDisplayFrames(param.args[0]));
-                    } catch (Throwable throwable) {
-                        FreeSizeLog.e("updateInsetsSourceFramesExceptIme hook failed", throwable);
-                    }
-                }
-            });
-            FreeSizeLog.i("hooked " + describeMethod(updateInsetsMethod));
-        } else {
-            FreeSizeLog.w("missing DisplayPolicy.updateInsetsSourceFramesExceptIme");
-        }
     }
 
     private static void hookDisplayContent(ClassLoader classLoader) {
@@ -903,32 +809,21 @@ public final class FreeSizeSystemServer {
         method.setAccessible(true);
         XposedBridge.hookMethod(method, new XC_MethodHook() {
             @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                try {
-                    ModuleConfig config = sConfig;
-                    if (!config.enabled || !config.isCutoutMode()) {
-                        return;
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        ModuleConfig config = sConfig;
+                        if (!config.enabled || !config.isCutoutMode()) {
+                            return;
                     }
-                    if (!shouldAdjustExcludedWindow(param.thisObject)
-                            || !isDefaultDisplayWindow(param.thisObject)) {
-                        return;
+                        if (!shouldAdjustExcludedWindow(param.thisObject)
+                                || !isDefaultDisplayWindow(param.thisObject)) {
+                            return;
+                        }
+                        adjustExcludedClientWindowFrames(param.thisObject, param.args[0]);
+                    } catch (Throwable throwable) {
+                        FreeSizeLog.e("setFrames hook failed", throwable);
                     }
-                    int count = sSetFramesCallCount.incrementAndGet();
-                    if (shouldLogWindowStateCall(count, param.thisObject)) {
-                        FreeSizeLog.i("setFrames#" + count
-                                + " before window=" + describeWindowState(param.thisObject)
-                                + " clientFrames=" + describeClientWindowFrames(param.args[0]));
-                    }
-                    adjustExcludedClientWindowFrames(param.thisObject, param.args[0]);
-                    if (shouldLogWindowStateCall(count, param.thisObject)) {
-                        FreeSizeLog.i("setFrames#" + count
-                                + " after window=" + describeWindowState(param.thisObject)
-                                + " clientFrames=" + describeClientWindowFrames(param.args[0]));
-                    }
-                } catch (Throwable throwable) {
-                    FreeSizeLog.e("setFrames hook failed", throwable);
                 }
-            }
         });
         FreeSizeLog.i("hooked " + describeMethod(method));
     }
@@ -965,20 +860,14 @@ public final class FreeSizeSystemServer {
         }
         int rotation = getWindowRotation(windowState);
         Rect beforeDisplayFrame = new Rect(displayFrame);
-        insetRectForPhysicalTop(displayFrame, rotation, inset);
+        if (shouldInsetExcludedWindowFrame(windowState)) {
+            insetRectForPhysicalTop(displayFrame, rotation, inset);
+        }
         XposedHelpers.callMethod(insetsState, "setDisplayFrame", displayFrame);
         XposedHelpers.callMethod(
                 insetsState,
                 "setDisplayCutout",
                 new DisplayCutout.Builder().build());
-        if (shouldLogWindowStateCall(sInsetsStateCallCount.get(), windowState)) {
-            FreeSizeLog.i("adjustExcludedWindowInsetsState"
-                    + " window=" + describeWindowState(windowState)
-                    + " rotation=" + rotation
-                    + " inset=" + inset
-                    + " displayFrame=" + describeRect(beforeDisplayFrame)
-                    + "->" + describeRect(displayFrame));
-        }
     }
 
     private static void adjustExcludedClientWindowFrames(Object windowState, Object clientWindowFrames)
@@ -998,8 +887,10 @@ public final class FreeSizeSystemServer {
         if (!fullDisplayFrame.isEmpty()) {
             displayFrame.set(fullDisplayFrame);
             parentFrame.set(fullDisplayFrame);
-            insetRectForPhysicalTop(displayFrame, rotation, inset);
-            insetRectForPhysicalTop(parentFrame, rotation, inset);
+            if (shouldInsetExcludedWindowFrame(windowState)) {
+                insetRectForPhysicalTop(displayFrame, rotation, inset);
+                insetRectForPhysicalTop(parentFrame, rotation, inset);
+            }
         }
         if (shouldInsetExcludedWindowFrame(windowState)) {
             frame.set(fullDisplayFrame);
@@ -1146,9 +1037,9 @@ public final class FreeSizeSystemServer {
             case Surface.ROTATION_0:
                 frame.set(
                         safeDisplayFrame.left,
-                        safeDisplayFrame.top,
+                        fullDisplayFrame.top,
                         safeDisplayFrame.right,
-                        Math.min(safeDisplayFrame.bottom, safeDisplayFrame.top + thickness));
+                        Math.min(fullDisplayFrame.bottom, fullDisplayFrame.top + thickness));
                 break;
             case Surface.ROTATION_90:
                 frame.set(
@@ -1160,9 +1051,9 @@ public final class FreeSizeSystemServer {
             case Surface.ROTATION_180:
                 frame.set(
                         safeDisplayFrame.left,
-                        Math.max(fullDisplayFrame.top, safeDisplayFrame.bottom - thickness),
+                        fullDisplayFrame.top,
                         safeDisplayFrame.right,
-                        safeDisplayFrame.bottom);
+                        Math.min(fullDisplayFrame.bottom, fullDisplayFrame.top + thickness));
                 break;
             case Surface.ROTATION_270:
                 frame.set(
@@ -1464,10 +1355,6 @@ public final class FreeSizeSystemServer {
 
     private static boolean shouldLogCall(int count) {
         return count <= 5 || count % 20 == 0;
-    }
-
-    private static boolean shouldLogWindowStateCall(int count, Object windowState) {
-        return shouldExcludeWindowFromFauxCutout(windowState) && shouldLogCall(count);
     }
 
     private static Method findDeclaredMethod(Class<?> clazz, String name, int parameterCount) {
