@@ -35,6 +35,7 @@ import de.robv.android.xposed.XposedHelpers;
 public final class FreeSizeSystemServer {
     private static final long TOP_ACTIVITY_REFRESH_DELAY_MS = 300L;
     private static final int MAX_DELAYED_TOP_ACTIVITY_REFRESH_ATTEMPTS = 6;
+    private static final int UNKNOWN_STATUS_BAR_HEIGHT = Integer.MIN_VALUE;
     private static final int TYPE_STATUS_BAR_PANEL = 2014;
     private static final int TYPE_STATUS_BAR_SUB_PANEL = 2017;
     private static final int TYPE_NOTIFICATION_SHADE = 2040;
@@ -47,12 +48,12 @@ public final class FreeSizeSystemServer {
     private static volatile boolean sInstalled;
     private static volatile boolean sObserverRegistered;
     private static volatile boolean sStartupReceiverRegistered;
-    private static final AtomicInteger sUpdateDisplayCallCount = new AtomicInteger();
-    private static final AtomicInteger sComputeConfigCallCount = new AtomicInteger();
-    private static final AtomicInteger sProjectionCallCount = new AtomicInteger();
-    private static final AtomicInteger sCutoutCalcCallCount = new AtomicInteger();
     private static final AtomicInteger sTopActivityRefreshGeneration = new AtomicInteger();
     private static volatile boolean sLastAppliedEnabled = ConfigContract.DEFAULT_ENABLED;
+    private static volatile Handler sMainHandler;
+    private static volatile Method sWmDisplayCutoutComputeSafeInsetsMethod;
+    private static volatile int sStatusBarHeightPortrait = UNKNOWN_STATUS_BAR_HEIGHT;
+    private static volatile int sStatusBarHeightLandscape = UNKNOWN_STATUS_BAR_HEIGHT;
 
     private FreeSizeSystemServer() {
     }
@@ -287,7 +288,6 @@ public final class FreeSizeSystemServer {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     try {
-                        int count = sUpdateDisplayCallCount.incrementAndGet();
                         if (!isDefaultDisplay(param.thisObject)) {
                             return;
                         }
@@ -295,28 +295,16 @@ public final class FreeSizeSystemServer {
                         if (displayInfo == null) {
                             return;
                         }
-                        if (shouldLogCall(count)) {
-                            FreeSizeLog.i("onDisplayInfoChanged#" + count
-                                    + " before displayInfo=" + describeDisplayInfo(displayInfo)
-                                    + " config=" + sConfig);
-                        }
                         boolean shouldPushOverride = applyDisplayInfoPolicyFromBaseDisplay(
                                 param.thisObject, displayInfo);
                         if (!shouldPushOverride && !sConfig.enabled && sLastAppliedEnabled) {
                             shouldPushOverride = true;
                         }
                         if (!shouldPushOverride) {
-                            if (shouldLogCall(count)) {
-                                FreeSizeLog.i("onDisplayInfoChanged#" + count
-                                        + " skip config=" + sConfig);
-                            }
                             return;
                         }
                         pushDisplayOverride(param.thisObject, displayInfo);
                         sLastAppliedEnabled = sConfig.enabled;
-                        FreeSizeLog.i("onDisplayInfoChanged#" + count
-                                + " applied mode=" + sConfig.mode
-                                + " displayInfo=" + describeDisplayInfo(displayInfo));
                     } catch (Throwable throwable) {
                         FreeSizeLog.e("onDisplayInfoChanged hook failed", throwable);
                     }
@@ -335,7 +323,6 @@ public final class FreeSizeSystemServer {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     try {
-                        int count = sCutoutCalcCallCount.incrementAndGet();
                         if (!isDefaultDisplay(param.thisObject)) {
                             return;
                         }
@@ -351,12 +338,6 @@ public final class FreeSizeSystemServer {
                             return;
                         }
                         param.setResult(overriddenCutout);
-                        if (shouldLogCall(count)) {
-                            FreeSizeLog.i("calculateDisplayCutoutForRotation#" + count
-                                    + " rotation=" + rotation
-                                    + " result=" + describeWmDisplayCutout(overriddenCutout)
-                                    + " config=" + config);
-                        }
                     } catch (Throwable throwable) {
                         FreeSizeLog.e("calculateDisplayCutoutForRotation hook failed", throwable);
                     }
@@ -381,7 +362,6 @@ public final class FreeSizeSystemServer {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     try {
-                        int count = sComputeConfigCallCount.incrementAndGet();
                         if (!isDefaultDisplay(param.thisObject)) {
                             return;
                         }
@@ -396,24 +376,8 @@ public final class FreeSizeSystemServer {
                         if (displayInfo == null) {
                             return;
                         }
-                        if (shouldLogCall(count)) {
-                            FreeSizeLog.i("computeScreenConfiguration#" + count
-                                    + " method=" + describeMethod(method)
-                                    + " before displayInfo=" + describeDisplayInfo(displayInfo)
-                                    + " wmConfig=" + describeConfiguration(configuration)
-                                    + " config=" + sConfig);
-                        }
-                        if (applyDisplayInfoPolicyFromBaseDisplay(param.thisObject, displayInfo)) {
-                            FreeSizeLog.i("computeScreenConfiguration#" + count
-                                    + " applied mode=" + sConfig.mode
-                                    + " displayInfo=" + describeDisplayInfo(displayInfo));
-                        }
+                        applyDisplayInfoPolicyFromBaseDisplay(param.thisObject, displayInfo);
                         normalizeConfiguration(configuration, displayInfo);
-                        if (shouldLogCall(count) || sConfig.enabled) {
-                            FreeSizeLog.i("computeScreenConfiguration#" + count
-                                    + " after displayInfo=" + describeDisplayInfo(displayInfo)
-                                    + " wmConfig=" + describeConfiguration(configuration));
-                        }
                     } catch (Throwable throwable) {
                         FreeSizeLog.e("computeScreenConfiguration hook failed", throwable);
                     }
@@ -442,16 +406,11 @@ public final class FreeSizeSystemServer {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 try {
-                    int count = sProjectionCallCount.incrementAndGet();
                     if (!isDefaultLogicalDisplay(param.thisObject)) {
                         return;
                     }
                     ModuleConfig config = sConfig;
                     if (!config.enabled || !config.isCropMode()) {
-                        if (shouldLogCall(count)) {
-                            FreeSizeLog.i("configureDisplayLocked#" + count
-                                    + " skip config=" + config);
-                        }
                         return;
                     }
                     Rect currentDisplayRect = (Rect) XposedHelpers.getObjectField(
@@ -459,7 +418,7 @@ public final class FreeSizeSystemServer {
                     Rect currentLayerStackRect = (Rect) XposedHelpers.getObjectField(
                             param.args[1], "mCurrentLayerStackRect");
                     if (currentDisplayRect == null || currentLayerStackRect == null) {
-                        FreeSizeLog.w("configureDisplayLocked#" + count
+                        FreeSizeLog.w("configureDisplayLocked"
                                 + " missing rects displayRect=" + currentDisplayRect
                                 + " layerRect=" + currentLayerStackRect);
                         return;
@@ -495,18 +454,11 @@ public final class FreeSizeSystemServer {
                             adjustedDisplayRect.offsetTo(0, currentDisplayRect.top);
                             break;
                         default:
-                            FreeSizeLog.w("configureDisplayLocked#" + count
+                            FreeSizeLog.w("configureDisplayLocked"
                                     + " unexpected orientation=" + currentOrientation);
                             return;
                     }
                     if (adjustedDisplayRect.equals(currentDisplayRect)) {
-                        if (shouldLogCall(count)) {
-                            FreeSizeLog.i("configureDisplayLocked#" + count
-                                    + " unchanged current=" + describeRect(currentDisplayRect)
-                                    + " physicalWidth=" + physicalWidth
-                                    + " physicalHeight=" + physicalHeight
-                                    + " orientation=" + currentOrientation);
-                        }
                         return;
                     }
                     XposedHelpers.callMethod(
@@ -519,13 +471,6 @@ public final class FreeSizeSystemServer {
                     Point displayPosition = (Point) XposedHelpers.getObjectField(
                             param.thisObject, "mDisplayPosition");
                     displayPosition.set(adjustedDisplayRect.left, adjustedDisplayRect.top);
-                    FreeSizeLog.i("configureDisplayLocked#" + count
-                            + " current=" + describeRect(currentDisplayRect)
-                            + " adjusted=" + describeRect(adjustedDisplayRect)
-                            + " layer=" + describeRect(currentLayerStackRect)
-                            + " physicalWidth=" + physicalWidth
-                            + " physicalHeight=" + physicalHeight
-                            + " orientation=" + currentOrientation);
                 } catch (Throwable throwable) {
                     FreeSizeLog.e("configureDisplayLocked hook failed", throwable);
                 }
@@ -553,14 +498,7 @@ public final class FreeSizeSystemServer {
                 XposedHelpers.getIntField(displayInfo, "logicalWidth"),
                 XposedHelpers.getIntField(displayInfo, "logicalHeight"));
         int physicalTopInset = config.topInsetPx(referenceHeight);
-        int cropDelta = applyLogicalCropForPhysicalTop(displayInfo, referenceHeight, physicalTopInset);
-        if (cropDelta > 0) {
-            FreeSizeLog.d("applyLogicalCrop referenceHeight=" + referenceHeight
-                    + " physicalTopInset=" + physicalTopInset
-                    + " cropDelta=" + cropDelta
-                    + " result=" + describeDisplayInfo(displayInfo));
-        }
-        return cropDelta;
+        return applyLogicalCropForPhysicalTop(displayInfo, referenceHeight, physicalTopInset);
     }
 
     private static int applyLogicalCropFromBaseDisplay(Object displayContent, Object displayInfo) {
@@ -573,15 +511,8 @@ public final class FreeSizeSystemServer {
             return applyLogicalCrop(displayInfo);
         }
         int physicalTopInset = config.topInsetPx(baseDisplayHeight);
-        int cropDelta = applyLogicalCropForPhysicalTop(
+        return applyLogicalCropForPhysicalTop(
                 displayInfo, baseDisplayHeight, physicalTopInset);
-        if (cropDelta > 0) {
-            FreeSizeLog.d("applyLogicalCropFromBaseDisplay baseDisplayHeight=" + baseDisplayHeight
-                    + " physicalTopInset=" + physicalTopInset
-                    + " cropDelta=" + cropDelta
-                    + " result=" + describeDisplayInfo(displayInfo));
-        }
-        return cropDelta;
     }
 
     private static boolean applyDisplayInfoPolicyFromBaseDisplay(
@@ -609,10 +540,6 @@ public final class FreeSizeSystemServer {
                 return false;
             }
             writeDisplayCutout(displayInfo, targetCutout);
-            FreeSizeLog.i("syncDisplayCutoutForCurrentRotation"
-                    + " rotation=" + rotation
-                    + " cutout=" + describeDisplayCutout(currentCutout)
-                    + "->" + describeDisplayCutout(targetCutout));
             return true;
         } catch (Throwable throwable) {
             FreeSizeLog.e("syncDisplayCutoutForCurrentRotation failed", throwable);
@@ -694,12 +621,8 @@ public final class FreeSizeSystemServer {
             return mergedCutout;
         }
 
-        ClassLoader classLoader = displayContent.getClass().getClassLoader();
-        Class<?> wmDisplayCutoutClass = XposedHelpers.findClass(
-                "com.android.server.wm.utils.WmDisplayCutout", classLoader);
-        Method computeSafeInsetsMethod = wmDisplayCutoutClass.getDeclaredMethod(
-                "computeSafeInsets", DisplayCutout.class, int.class, int.class);
-        computeSafeInsetsMethod.setAccessible(true);
+        Method computeSafeInsetsMethod = getWmDisplayCutoutComputeSafeInsetsMethod(
+                displayContent.getClass().getClassLoader());
         return computeSafeInsetsMethod.invoke(null, mergedCutout, displayWidth, displayHeight);
     }
 
@@ -1186,6 +1109,10 @@ public final class FreeSizeSystemServer {
             return 0;
         }
         boolean landscape = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
+        int cachedHeight = landscape ? sStatusBarHeightLandscape : sStatusBarHeightPortrait;
+        if (cachedHeight != UNKNOWN_STATUS_BAR_HEIGHT) {
+            return cachedHeight;
+        }
         String dimenName = landscape ? "status_bar_height_landscape" : "status_bar_height_portrait";
         int resId = context.getResources().getIdentifier(dimenName, "dimen", "android");
         if (resId == 0) {
@@ -1194,7 +1121,13 @@ public final class FreeSizeSystemServer {
         if (resId == 0) {
             return 0;
         }
-        return context.getResources().getDimensionPixelSize(resId);
+        int height = context.getResources().getDimensionPixelSize(resId);
+        if (landscape) {
+            sStatusBarHeightLandscape = height;
+        } else {
+            sStatusBarHeightPortrait = height;
+        }
+        return height;
     }
 
     private static boolean shouldInsetExcludedWindowFrame(Object windowState) {
@@ -1366,8 +1299,6 @@ public final class FreeSizeSystemServer {
         Object displayManagerInternal = XposedHelpers.getObjectField(
                 windowManagerService, "mDisplayManagerInternal");
         int displayId = XposedHelpers.getIntField(displayContent, "mDisplayId");
-        FreeSizeLog.i("pushDisplayOverride displayId=" + displayId
-                + " displayInfo=" + describeDisplayInfo(displayInfo));
         XposedHelpers.callMethod(
                 displayManagerInternal,
                 "setDisplayInfoOverrideFromWindowManager",
@@ -1381,7 +1312,7 @@ public final class FreeSizeSystemServer {
             return;
         }
         sObserverRegistered = true;
-        Handler handler = new Handler(Looper.getMainLooper());
+        Handler handler = getMainHandler();
         context.getContentResolver().registerContentObserver(
                 ConfigContract.BASE_URI,
                 true,
@@ -1411,7 +1342,7 @@ public final class FreeSizeSystemServer {
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_BOOT_COMPLETED);
         filter.addAction(Intent.ACTION_USER_UNLOCKED);
-        Handler handler = new Handler(Looper.getMainLooper());
+        Handler handler = getMainHandler();
         context.registerReceiver(
                 new BroadcastReceiver() {
                     @Override
@@ -1528,8 +1459,7 @@ public final class FreeSizeSystemServer {
 
     private static void postDelayedTopActivityRefresh(
             Context context, String reason, int generation, int attempt) {
-        Handler handler = new Handler(Looper.getMainLooper());
-        handler.postDelayed(() -> {
+        getMainHandler().postDelayed(() -> {
             if (generation != sTopActivityRefreshGeneration.get()) {
                 return;
             }
@@ -1879,8 +1809,29 @@ public final class FreeSizeSystemServer {
         }
     }
 
-    private static boolean shouldLogCall(int count) {
-        return count <= 5 || count % 20 == 0;
+    private static Handler getMainHandler() {
+        Handler handler = sMainHandler;
+        if (handler != null) {
+            return handler;
+        }
+        handler = new Handler(Looper.getMainLooper());
+        sMainHandler = handler;
+        return handler;
+    }
+
+    private static Method getWmDisplayCutoutComputeSafeInsetsMethod(ClassLoader classLoader)
+            throws NoSuchMethodException {
+        Method method = sWmDisplayCutoutComputeSafeInsetsMethod;
+        if (method != null) {
+            return method;
+        }
+        Class<?> wmDisplayCutoutClass = XposedHelpers.findClass(
+                "com.android.server.wm.utils.WmDisplayCutout", classLoader);
+        method = wmDisplayCutoutClass.getDeclaredMethod(
+                "computeSafeInsets", DisplayCutout.class, int.class, int.class);
+        method.setAccessible(true);
+        sWmDisplayCutoutComputeSafeInsetsMethod = method;
+        return method;
     }
 
     private static Method findDeclaredMethod(Class<?> clazz, String name, int parameterCount) {

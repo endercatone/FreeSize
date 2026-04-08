@@ -26,6 +26,7 @@ import de.robv.android.xposed.XposedHelpers;
 public final class FreeSizeSystemUi {
     private static final String SYSTEM_UI_PACKAGE = "com.android.systemui";
     private static final String STATUS_BAR_PACKAGE_PREFIX = SYSTEM_UI_PACKAGE + ".statusbar.";
+    private static final int UNKNOWN_STATUS_BAR_HEIGHT = Integer.MIN_VALUE;
     private static volatile ModuleConfig sConfig = ModuleConfig.defaultConfig();
     private static volatile ClassLoader sClassLoader;
     private static volatile Context sApplicationContext;
@@ -33,6 +34,14 @@ public final class FreeSizeSystemUi {
     private static volatile boolean sHooksInstalled;
     private static volatile boolean sObserverRegistered;
     private static volatile boolean sStartupReceiverRegistered;
+    private static volatile Display sDefaultDisplay;
+    private static volatile int sStatusBarHeightPortrait = UNKNOWN_STATUS_BAR_HEIGHT;
+    private static volatile int sStatusBarHeightLandscape = UNKNOWN_STATUS_BAR_HEIGHT;
+    private static volatile DisplayCutout sLastSanitizedInputCutout;
+    private static volatile DisplayCutout sLastSanitizedOutputCutout;
+    private static volatile int sLastSanitizedRotation = -1;
+    private static volatile int sLastSanitizedDisplayWidth = -1;
+    private static volatile int sLastSanitizedDisplayHeight = -1;
 
     private FreeSizeSystemUi() {
     }
@@ -116,7 +125,7 @@ public final class FreeSizeSystemUi {
                     return;
                 }
                 Context context = sApplicationContext;
-                DisplayCutout sanitized = sanitizeStatusBarCutout(context, cutout);
+                DisplayCutout sanitized = sanitizeStatusBarCutout(context, cutout, false);
                 if (sanitized != cutout) {
                     param.setResult(sanitized);
                 }
@@ -133,7 +142,7 @@ public final class FreeSizeSystemUi {
                     return;
                 }
                 Context context = sApplicationContext;
-                DisplayCutout sanitized = sanitizeStatusBarCutout(context, cutout);
+                DisplayCutout sanitized = sanitizeStatusBarCutout(context, cutout, false);
                 if (sanitized != cutout) {
                     param.setResult(sanitized);
                 }
@@ -155,14 +164,14 @@ public final class FreeSizeSystemUi {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 Context context = sApplicationContext;
-                if (!shouldSanitizeStatusBarCutout(context)) {
+                if (!isCutoutSanitizationEnabled(context)) {
                     return;
                 }
                 Object value = XposedHelpers.getObjectField(param.thisObject, "mDisplayCutout");
                 if (!(value instanceof DisplayCutout cutout)) {
                     return;
                 }
-                DisplayCutout sanitized = sanitizeStatusBarCutout(context, cutout);
+                DisplayCutout sanitized = sanitizeStatusBarCutout(context, cutout, true);
                 if (sanitized != cutout) {
                     XposedHelpers.setObjectField(param.thisObject, "mDisplayCutout", sanitized);
                 }
@@ -171,13 +180,12 @@ public final class FreeSizeSystemUi {
         FreeSizeLog.i("hooked " + describeMethod(method));
     }
 
-    private static boolean shouldSanitizeStatusBarCutout(Context context) {
+    private static boolean isCutoutSanitizationEnabled(Context context) {
         ModuleConfig config = sConfig;
         return context != null
                 && sHooksInstalled
                 && config.enabled
-                && config.isCutoutMode()
-                && isStatusBarCall();
+                && config.isCutoutMode();
     }
 
     private static boolean isStatusBarCall() {
@@ -190,8 +198,12 @@ public final class FreeSizeSystemUi {
         return false;
     }
 
-    private static DisplayCutout sanitizeStatusBarCutout(Context context, DisplayCutout cutout) {
-        if (!shouldSanitizeStatusBarCutout(context) || cutout == null || isEmptyCutout(cutout)) {
+    private static DisplayCutout sanitizeStatusBarCutout(
+            Context context, DisplayCutout cutout, boolean trustedStatusBarCall) {
+        if (!isCutoutSanitizationEnabled(context) || cutout == null || isEmptyCutout(cutout)) {
+            return cutout;
+        }
+        if (!trustedStatusBarCall && !isStatusBarCall()) {
             return cutout;
         }
         Display display = getDefaultDisplay(context);
@@ -225,7 +237,13 @@ public final class FreeSizeSystemUi {
         if (!spansShortEdge || !thickerThanStatusBar) {
             return cutout;
         }
-        return buildWaterfallOnlyCutout(cutout);
+        DisplayCutout cachedCutout = getCachedSanitizedCutout(cutout, rotation, size.x, size.y);
+        if (cachedCutout != null) {
+            return cachedCutout;
+        }
+        DisplayCutout sanitizedCutout = buildWaterfallOnlyCutout(cutout);
+        cacheSanitizedCutout(cutout, sanitizedCutout, rotation, size.x, size.y);
+        return sanitizedCutout;
     }
 
     private static Rect getFauxBoundsForRotation(DisplayCutout cutout, int rotation) {
@@ -259,15 +277,27 @@ public final class FreeSizeSystemUi {
     }
 
     private static Display getDefaultDisplay(Context context) {
+        Display display = sDefaultDisplay;
+        if (display != null) {
+            return display;
+        }
         DisplayManager displayManager = context.getSystemService(DisplayManager.class);
         if (displayManager == null) {
             return null;
         }
-        return displayManager.getDisplay(Display.DEFAULT_DISPLAY);
+        display = displayManager.getDisplay(Display.DEFAULT_DISPLAY);
+        if (display != null) {
+            sDefaultDisplay = display;
+        }
+        return display;
     }
 
     private static int getStatusBarHeightForRotation(Context context, int rotation) {
         boolean landscape = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
+        int cachedHeight = landscape ? sStatusBarHeightLandscape : sStatusBarHeightPortrait;
+        if (cachedHeight != UNKNOWN_STATUS_BAR_HEIGHT) {
+            return cachedHeight;
+        }
         String dimenName = landscape ? "status_bar_height_landscape" : "status_bar_height_portrait";
         int resId = context.getResources().getIdentifier(dimenName, "dimen", "android");
         if (resId == 0) {
@@ -276,7 +306,40 @@ public final class FreeSizeSystemUi {
         if (resId == 0) {
             return 0;
         }
-        return context.getResources().getDimensionPixelSize(resId);
+        int height = context.getResources().getDimensionPixelSize(resId);
+        if (landscape) {
+            sStatusBarHeightLandscape = height;
+        } else {
+            sStatusBarHeightPortrait = height;
+        }
+        return height;
+    }
+
+    private static DisplayCutout getCachedSanitizedCutout(
+            DisplayCutout inputCutout, int rotation, int displayWidth, int displayHeight) {
+        DisplayCutout cachedInputCutout = sLastSanitizedInputCutout;
+        if (cachedInputCutout == null) {
+            return null;
+        }
+        if (sLastSanitizedRotation != rotation
+                || sLastSanitizedDisplayWidth != displayWidth
+                || sLastSanitizedDisplayHeight != displayHeight) {
+            return null;
+        }
+        if (cachedInputCutout == inputCutout || cachedInputCutout.equals(inputCutout)) {
+            return sLastSanitizedOutputCutout;
+        }
+        return null;
+    }
+
+    private static void cacheSanitizedCutout(
+            DisplayCutout inputCutout, DisplayCutout outputCutout,
+            int rotation, int displayWidth, int displayHeight) {
+        sLastSanitizedInputCutout = inputCutout;
+        sLastSanitizedOutputCutout = outputCutout;
+        sLastSanitizedRotation = rotation;
+        sLastSanitizedDisplayWidth = displayWidth;
+        sLastSanitizedDisplayHeight = displayHeight;
     }
 
     private static void registerConfigObserver(Context context) {
