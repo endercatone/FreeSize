@@ -1464,12 +1464,19 @@ public final class FreeSizeSystemServer {
             FreeSizeLog.w("handleTopActivityChanged skipped reason=" + reason + " context=null");
             return;
         }
-        if (shouldIgnoreModeSwitchForActivity(activityRecord)) {
+        if (isActivityTypeRecents(activityRecord)) {
+            cancelDelayedTopActivityRefresh();
             FreeSizeLog.i("handleTopActivityChanged ignore reason=" + reason
-                    + " activity=" + describeActivityRecord(activityRecord));
+                    + " activity=" + describeActivityRecordShallow(activityRecord));
+            return;
+        }
+        if (shouldDelayOverviewDetection(activityRecord)) {
+            FreeSizeLog.i("handleTopActivityChanged delay reason=" + reason
+                    + " activity=" + describeActivityRecordShallow(activityRecord));
             scheduleDelayedTopActivityRefresh(context, reason);
             return;
         }
+        cancelDelayedTopActivityRefresh();
         String normalizedPackageName = readActivityRecordPackageName(activityRecord);
         if (normalizedPackageName.isEmpty()) {
             normalizedPackageName = resolveTopActivityPackageName();
@@ -1481,19 +1488,31 @@ public final class FreeSizeSystemServer {
 
     private static boolean refreshActiveConfigForTopActivity(Context context, String reason) {
         Object topActivityRecord = resolveTopActivityRecord();
-        if (shouldIgnoreModeSwitchForActivity(topActivityRecord)) {
+        if (isActivityTypeRecents(topActivityRecord)) {
+            cancelDelayedTopActivityRefresh();
             if (sActivePackageName.isEmpty()) {
                 return applyActiveConfigForPackage(context, "", "refresh_global:" + reason);
             }
             FreeSizeLog.i("refreshActiveConfigForTopActivity ignore reason=" + reason
-                    + " activity=" + describeActivityRecord(topActivityRecord));
+                    + " activity=" + describeActivityRecordShallow(topActivityRecord));
             return false;
         }
+        if (shouldDelayOverviewDetection(topActivityRecord)) {
+            FreeSizeLog.i("refreshActiveConfigForTopActivity delay reason=" + reason
+                    + " activity=" + describeActivityRecordShallow(topActivityRecord));
+            scheduleDelayedTopActivityRefresh(context, reason);
+            return false;
+        }
+        cancelDelayedTopActivityRefresh();
         String packageName = readActivityRecordPackageName(topActivityRecord);
         if (packageName.isEmpty()) {
             packageName = resolveTopActivityPackageName();
         }
         return applyActiveConfigForPackage(context, packageName, "refresh:" + reason);
+    }
+
+    private static void cancelDelayedTopActivityRefresh() {
+        sTopActivityRefreshGeneration.incrementAndGet();
     }
 
     private static void scheduleDelayedTopActivityRefresh(Context context, String reason) {
@@ -1515,7 +1534,17 @@ public final class FreeSizeSystemServer {
                 return;
             }
             Object topActivityRecord = resolveTopActivityRecord();
-            if (shouldIgnoreModeSwitchForActivity(topActivityRecord)) {
+            if (isActivityTypeRecents(topActivityRecord)) {
+                FreeSizeLog.i("delayedTopActivityRefresh ignore reason=" + reason
+                        + " attempt=" + attempt
+                        + " activity=" + describeActivityRecordShallow(topActivityRecord));
+                if (attempt < MAX_DELAYED_TOP_ACTIVITY_REFRESH_ATTEMPTS) {
+                    postDelayedTopActivityRefresh(context, reason, generation, attempt + 1);
+                }
+                return;
+            }
+            if (shouldDelayOverviewDetection(topActivityRecord)
+                    && isOverviewRecentsActivity(topActivityRecord)) {
                 FreeSizeLog.i("delayedTopActivityRefresh ignore reason=" + reason
                         + " attempt=" + attempt
                         + " activity=" + describeActivityRecord(topActivityRecord));
@@ -1524,6 +1553,7 @@ public final class FreeSizeSystemServer {
                 }
                 return;
             }
+            cancelDelayedTopActivityRefresh();
             String packageName = readActivityRecordPackageName(topActivityRecord);
             if (packageName.isEmpty()) {
                 packageName = resolveTopActivityPackageName();
@@ -1654,6 +1684,20 @@ public final class FreeSizeSystemServer {
         return isOverviewRecentsActivity(activityRecord);
     }
 
+    private static boolean shouldDelayOverviewDetection(Object activityRecord) {
+        if (activityRecord == null || !isActivityTypeHome(activityRecord)) {
+            return false;
+        }
+        String packageName = readActivityRecordPackageName(activityRecord);
+        if (packageName.isEmpty()) {
+            return false;
+        }
+        String recentsPackageName = readRecentsComponentPackageName(activityRecord);
+        return !recentsPackageName.isEmpty()
+                && packageName.equals(recentsPackageName)
+                && isRecentsComponentHomeActivity(activityRecord);
+    }
+
     private static String describeActivityRecord(Object activityRecord) {
         if (activityRecord == null) {
             return "null";
@@ -1677,18 +1721,7 @@ public final class FreeSizeSystemServer {
         if (isActivityTypeRecents(activityRecord)) {
             return true;
         }
-        if (!isActivityTypeHome(activityRecord)) {
-            return false;
-        }
-        String packageName = readActivityRecordPackageName(activityRecord);
-        if (packageName.isEmpty()) {
-            return false;
-        }
-        String recentsPackageName = readRecentsComponentPackageName(activityRecord);
-        if (recentsPackageName.isEmpty() || !packageName.equals(recentsPackageName)) {
-            return false;
-        }
-        if (!isRecentsComponentHomeActivity(activityRecord)) {
+        if (!shouldDelayOverviewDetection(activityRecord)) {
             return false;
         }
         boolean hasVisibleTask = hasVisibleNonHomeTaskOnDefaultDisplay(activityRecord);
