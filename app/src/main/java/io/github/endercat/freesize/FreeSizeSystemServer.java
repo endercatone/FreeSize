@@ -18,6 +18,7 @@ import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.Surface;
 import android.view.SurfaceControl;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 
 import java.lang.reflect.Constructor;
@@ -40,6 +41,8 @@ public final class FreeSizeSystemServer {
     private static final int TYPE_STATUS_BAR_SUB_PANEL = 2017;
     private static final int TYPE_NOTIFICATION_SHADE = 2040;
     private static final int TYPE_STATUS_BAR_ADDITIONAL = 2041;
+    private static final int SYNTHETIC_STATUS_BAR_SOURCE_INDEX = 2047;
+    private static final int UNKNOWN_SYNTHETIC_STATUS_BAR_SOURCE_ID = Integer.MIN_VALUE;
     private static volatile ModuleConfig sGlobalConfig = ModuleConfig.defaultConfig();
     private static volatile ModuleConfig sConfig = ModuleConfig.defaultConfig();
     private static volatile List<AppRule> sAppRules = Collections.emptyList();
@@ -54,6 +57,8 @@ public final class FreeSizeSystemServer {
     private static volatile Method sWmDisplayCutoutComputeSafeInsetsMethod;
     private static volatile int sStatusBarHeightPortrait = UNKNOWN_STATUS_BAR_HEIGHT;
     private static volatile int sStatusBarHeightLandscape = UNKNOWN_STATUS_BAR_HEIGHT;
+    private static volatile int sSyntheticStatusBarSourceId =
+            UNKNOWN_SYNTHETIC_STATUS_BAR_SOURCE_ID;
 
     private FreeSizeSystemServer() {
     }
@@ -233,7 +238,7 @@ public final class FreeSizeSystemServer {
                         if (!config.enabled || !config.isCutoutMode()) {
                             return;
                         }
-                        if (!shouldAdjustExcludedWindow(param.thisObject)) {
+                        if (!isDefaultDisplayWindow(param.thisObject)) {
                             return;
                         }
                         Object insetsState = param.getResult();
@@ -244,15 +249,16 @@ public final class FreeSizeSystemServer {
                         if (clonedInsetsState == null) {
                             return;
                         }
-                        adjustExcludedWindowInsetsState(param.thisObject, clonedInsetsState);
-                        if (!shouldAdjustExcludedWindow(param.thisObject)) {
+                        if (shouldAdjustExcludedWindow(param.thisObject)) {
+                            adjustExcludedWindowInsetsState(param.thisObject, clonedInsetsState);
+                            XposedHelpers.callMethod(
+                                    clonedInsetsState,
+                                    "setDisplayCutout",
+                                    new DisplayCutout.Builder().build());
                             param.setResult(clonedInsetsState);
                             return;
                         }
-                        XposedHelpers.callMethod(
-                                clonedInsetsState,
-                                "setDisplayCutout",
-                                new DisplayCutout.Builder().build());
+                        augmentFauxStatusBarInsetsState(param.thisObject, clonedInsetsState);
                         param.setResult(clonedInsetsState);
                     } catch (Throwable throwable) {
                         FreeSizeLog.e("getInsetsState hook failed", throwable);
@@ -906,6 +912,25 @@ public final class FreeSizeSystemServer {
                 new DisplayCutout.Builder().build());
     }
 
+    private static void augmentFauxStatusBarInsetsState(Object windowState, Object insetsState)
+            throws Throwable {
+        int inset = getFauxStatusBarInsetForWindow(windowState);
+        if (inset <= 0) {
+            return;
+        }
+        Rect frame = buildPhysicalTopInsetRect(windowState, inset);
+        if (frame == null || frame.isEmpty()) {
+            return;
+        }
+        int sourceId = getSyntheticStatusBarSourceId(windowState.getClass().getClassLoader());
+        boolean visible = isStatusBarVisible(insetsState);
+        Object source = XposedHelpers.callMethod(
+                insetsState, "getOrCreateSource", sourceId, WindowInsets.Type.statusBars());
+        XposedHelpers.callMethod(source, "setFrame", frame);
+        XposedHelpers.callMethod(source, "setVisibleFrame", frame);
+        XposedHelpers.callMethod(source, "setVisible", visible);
+    }
+
     private static void adjustExcludedClientWindowFrames(Object windowState, Object clientWindowFrames)
             throws Throwable {
         if (clientWindowFrames == null) {
@@ -962,30 +987,54 @@ public final class FreeSizeSystemServer {
             if (logicalWidth <= 0 || logicalHeight <= 0 || inset <= 0) {
                 return null;
             }
-            inset = Math.min(inset, Math.max(logicalWidth, logicalHeight));
-            switch (rotation) {
-                case Surface.ROTATION_0:
-                    return new Rect(0, 0, logicalWidth, Math.min(logicalHeight, inset));
-                case Surface.ROTATION_90:
-                    return new Rect(0, 0, Math.min(logicalWidth, inset), logicalHeight);
-                case Surface.ROTATION_180:
-                    return new Rect(
-                            0,
-                            Math.max(0, logicalHeight - inset),
-                            logicalWidth,
-                            logicalHeight);
-                case Surface.ROTATION_270:
-                    return new Rect(
-                            Math.max(0, logicalWidth - inset),
-                            0,
-                            logicalWidth,
-                            logicalHeight);
-                default:
-                    return null;
-            }
+            return buildPhysicalTopInsetRect(logicalWidth, logicalHeight, rotation, inset);
         } catch (Throwable throwable) {
             FreeSizeLog.e("buildPhysicalTopBlockedRect failed", throwable);
             return null;
+        }
+    }
+
+    private static Rect buildPhysicalTopInsetRect(Object windowState, int inset) {
+        try {
+            Object displayInfo = XposedHelpers.callMethod(windowState, "getDisplayInfo");
+            if (displayInfo == null) {
+                return null;
+            }
+            int logicalWidth = XposedHelpers.getIntField(displayInfo, "logicalWidth");
+            int logicalHeight = XposedHelpers.getIntField(displayInfo, "logicalHeight");
+            int rotation = XposedHelpers.getIntField(displayInfo, "rotation");
+            return buildPhysicalTopInsetRect(logicalWidth, logicalHeight, rotation, inset);
+        } catch (Throwable throwable) {
+            FreeSizeLog.e("buildPhysicalTopInsetRect failed", throwable);
+            return null;
+        }
+    }
+
+    private static Rect buildPhysicalTopInsetRect(
+            int logicalWidth, int logicalHeight, int rotation, int inset) {
+        if (logicalWidth <= 0 || logicalHeight <= 0 || inset <= 0) {
+            return null;
+        }
+        inset = Math.min(inset, Math.max(logicalWidth, logicalHeight));
+        switch (rotation) {
+            case Surface.ROTATION_0:
+                return new Rect(0, 0, logicalWidth, Math.min(logicalHeight, inset));
+            case Surface.ROTATION_90:
+                return new Rect(0, 0, Math.min(logicalWidth, inset), logicalHeight);
+            case Surface.ROTATION_180:
+                return new Rect(
+                        0,
+                        Math.max(0, logicalHeight - inset),
+                        logicalWidth,
+                        logicalHeight);
+            case Surface.ROTATION_270:
+                return new Rect(
+                        Math.max(0, logicalWidth - inset),
+                        0,
+                        logicalWidth,
+                        logicalHeight);
+            default:
+                return null;
         }
     }
 
@@ -1011,6 +1060,14 @@ public final class FreeSizeSystemServer {
             FreeSizeLog.e("getPhysicalTopInsetForWindow failed", throwable);
             return 0;
         }
+    }
+
+    private static int getFauxStatusBarInsetForWindow(Object windowState) {
+        int inset = getPhysicalTopInsetForWindow(windowState);
+        if (inset <= 0) {
+            return 0;
+        }
+        return inset + Math.max(0, getStatusBarHeightForRotation(getWindowRotation(windowState)));
     }
 
     private static Rect buildFullDisplayFrame(Object windowState) {
@@ -1128,6 +1185,30 @@ public final class FreeSizeSystemServer {
             sStatusBarHeightPortrait = height;
         }
         return height;
+    }
+
+    private static boolean isStatusBarVisible(Object insetsState) {
+        try {
+            int sourceSize = (int) XposedHelpers.callMethod(insetsState, "sourceSize");
+            boolean foundStatusBarSource = false;
+            boolean visible = false;
+            for (int index = sourceSize - 1; index >= 0; index--) {
+                Object source = XposedHelpers.callMethod(insetsState, "sourceAt", index);
+                if (source == null) {
+                    continue;
+                }
+                int type = (int) XposedHelpers.callMethod(source, "getType");
+                if (type != WindowInsets.Type.statusBars()) {
+                    continue;
+                }
+                foundStatusBarSource = true;
+                visible |= (boolean) XposedHelpers.callMethod(source, "isVisible");
+            }
+            return foundStatusBarSource ? visible : true;
+        } catch (Throwable throwable) {
+            FreeSizeLog.e("isStatusBarVisible failed", throwable);
+            return true;
+        }
     }
 
     private static boolean shouldInsetExcludedWindowFrame(Object windowState) {
@@ -1832,6 +1913,23 @@ public final class FreeSizeSystemServer {
         method.setAccessible(true);
         sWmDisplayCutoutComputeSafeInsetsMethod = method;
         return method;
+    }
+
+    private static int getSyntheticStatusBarSourceId(ClassLoader classLoader) throws Throwable {
+        int cached = sSyntheticStatusBarSourceId;
+        if (cached != UNKNOWN_SYNTHETIC_STATUS_BAR_SOURCE_ID) {
+            return cached;
+        }
+        Class<?> insetsSourceClass = XposedHelpers.findClass("android.view.InsetsSource", classLoader);
+        Method createIdMethod = findCompatibleMethod(
+                insetsSourceClass, "createId", Object.class, int.class, int.class);
+        if (createIdMethod == null) {
+            throw new NoSuchMethodException("InsetsSource.createId");
+        }
+        int sourceId = (int) createIdMethod.invoke(
+                null, null, SYNTHETIC_STATUS_BAR_SOURCE_INDEX, WindowInsets.Type.statusBars());
+        sSyntheticStatusBarSourceId = sourceId;
+        return sourceId;
     }
 
     private static Method findDeclaredMethod(Class<?> clazz, String name, int parameterCount) {
